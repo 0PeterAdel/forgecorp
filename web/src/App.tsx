@@ -59,6 +59,7 @@ import { McpView } from "./components/McpView";
 import { TopTabs } from "./components/TopTabs";
 import { LeftRail } from "./components/LeftRail";
 import { RightDrawer } from "./components/RightDrawer";
+import { Atmosphere } from "./components/Atmosphere";
 
 interface Toast {
   id: string;
@@ -1281,7 +1282,7 @@ export default function App() {
 
   return (
     <>
-      <div className="atmosphere" aria-hidden="true" />
+      <Atmosphere />
       <div className="app-shell">
         <div className="desktop-rail">
           <LeftRail

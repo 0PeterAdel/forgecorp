@@ -1,0 +1,80 @@
+/* Atmospheric scene layers for the Liquid Glass backdrop. */
+.atmosphere .scene {
+  position: absolute; inset: 0; width: 100%; height: 100%; display: block;
+  transition: opacity var(--duration-slow) var(--ease-smooth-out);
+}
+
+/* ---------------------------------------------------------------- clouds */
+.scene-clouds .stars circle {
+  animation: star-twinkle var(--dur, 4s) ease-in-out infinite;
+  animation-delay: var(--delay, 0s);
+}
+@keyframes star-twinkle {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 1; }
+}
+.cloud-band { animation: cloud-drift 34s ease-in-out infinite alternate; }
+.cloud-back { animation-duration: 48s; }
+.cloud-mid { animation-duration: 40s; animation-direction: alternate-reverse; }
+.cloud-front { animation-duration: 30s; }
+@keyframes cloud-drift {
+  from { transform: translate3d(-18px, 0, 0); }
+  to { transform: translate3d(18px, 0, 0); }
+}
+
+/* --------------------------------------------------------------- orbital */
+.orbit-group { transform-box: view-box; transform-origin: 800px 430px; }
+.orbit-spin-a { animation: orbit-spin 52s linear infinite; }
+.orbit-spin-b { animation: orbit-spin 78s linear infinite reverse; }
+.orbit-spin-c { animation: orbit-spin 120s linear infinite; }
+@keyframes orbit-spin { to { transform: rotate(360deg); } }
+
+/* ---------------------------------------------------------------- aurora */
+.aurora-layer { transform-box: view-box; transform-origin: 50% 42%; will-change: transform; }
+.aurora-layer-1 { animation: aurora-sway-1 22s ease-in-out infinite alternate; }
+.aurora-layer-2 { animation: aurora-sway-2 28s ease-in-out infinite alternate; }
+.aurora-layer-3 { animation: aurora-sway-3 34s ease-in-out infinite alternate; }
+@keyframes aurora-sway-1 {
+  from { transform: translate3d(-2.5%, 0, 0) skewX(-2deg) scaleY(1); }
+  to { transform: translate3d(2.5%, 1.5%, 0) skewX(2deg) scaleY(1.06); }
+}
+@keyframes aurora-sway-2 {
+  from { transform: translate3d(2%, -1%, 0) skewX(1.5deg) scaleY(1.04); }
+  to { transform: translate3d(-2%, 1%, 0) skewX(-1.5deg) scaleY(1); }
+}
+@keyframes aurora-sway-3 {
+  from { transform: translate3d(-1.5%, 1%, 0) scaleY(1.05); }
+  to { transform: translate3d(1.5%, -0.5%, 0) scaleY(1); }
+}
+
+/* --------------------------------------------------------------- minimal */
+.scene-minimal {
+  background:
+    radial-gradient(90% 70% at 50% 18%, #121a2d 0%, #070b16 54%, #03050b 100%);
+}
+.minimal-glow {
+  position: absolute; inset: 10% 14% 30%;
+  background: radial-gradient(50% 42% at 50% 42%, rgba(148, 163, 184, 0.12), transparent 70%);
+  filter: blur(30px);
+  animation: atmo-pulse 16s ease-in-out infinite alternate;
+}
+.minimal-horizon {
+  position: absolute; left: 12%; right: 12%; top: 58%; height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(203, 213, 225, 0.34), transparent);
+}
+
+/* ------------------------------------------------------------- shared fx */
+.atmo-pulse { animation: atmo-pulse 18s ease-in-out infinite alternate; }
+@keyframes atmo-pulse {
+  from { opacity: 0.62; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atmosphere .scene,
+  .atmosphere .scene *,
+  .atmosphere .scene *::before,
+  .atmosphere .scene *::after {
+    animation: none !important;
+  }
+}

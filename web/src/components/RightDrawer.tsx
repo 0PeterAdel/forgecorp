@@ -29,6 +29,7 @@ import type {
   ModelsResponse,
   PlaybooksResponse,
   RoleInfo,
+  SceneKey,
   SettingsResponse,
   Telemetry,
 } from "../types";
@@ -67,6 +68,34 @@ const ACCENTS: Array<{ key: AccentKey; label: string; color: string }> = [
   { key: "ocean", label: "Deep Ocean", color: "#60A5FA" },
   { key: "obsidian", label: "Obsidian", color: "#A8B6C9" },
   { key: "emerald", label: "Emerald", color: "#34D399" },
+];
+const SCENES: Array<{ key: SceneKey; label: string; hint: string; preview: string }> = [
+  {
+    key: "clouds",
+    label: "Clouds",
+    hint: "Moonlit horizon",
+    preview: "linear-gradient(180deg, #081226 0%, #14305c 55%, #0a1730 100%)",
+  },
+  {
+    key: "orbital",
+    label: "Orbital",
+    hint: "Rotating rings",
+    preview:
+      "radial-gradient(circle at 50% 45%, rgba(125,211,252,0.9) 0 8%, transparent 9% 18%, rgba(125,211,252,0.55) 19% 20%, transparent 21%), linear-gradient(180deg, #060b1c, #0c1c3d)",
+  },
+  {
+    key: "aurora",
+    label: "Aurora",
+    hint: "Northern ribbons",
+    preview:
+      "linear-gradient(120deg, rgba(52,211,153,0.6), rgba(56,189,248,0.5) 45%, rgba(99,102,241,0.55)), linear-gradient(180deg, #050a18, #0a1a33)",
+  },
+  {
+    key: "minimal",
+    label: "Minimal",
+    hint: "Obsidian studio",
+    preview: "radial-gradient(circle at 50% 30%, #11182a, #04070f 70%)",
+  },
 ];
 
 function Meter({ label, value, display, icon: Icon, percent }: {
@@ -441,10 +470,33 @@ function CustomizeTab({
           </div>
         </div>
 
+        <div className="field">
+          <span className="field-label">Background scene</span>
+          <div className="scene-row">
+            {SCENES.map((scene) => (
+              <button
+                key={scene.key}
+                type="button"
+                className={`scene-option ${ui.scene === scene.key ? "active" : ""}`}
+                aria-pressed={ui.scene === scene.key}
+                aria-label={`Background scene: ${scene.label}`}
+                onClick={() => update({ scene: scene.key })}
+              >
+                <span className="scene-thumb" style={{ background: scene.preview }} aria-hidden="true" />
+                <span className="scene-meta">
+                  <strong>{scene.label}</strong>
+                  <small>{scene.hint}</small>
+                </span>
+                {ui.scene === scene.key && <Check size={12} strokeWidth={2.2} />}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <div className="toggle-row">
           <div>
             <strong>Ambient backdrop</strong>
-            <p className="muted tiny">Deep-indigo sky gradient and haze behind the glass.</p>
+            <p className="muted tiny">Atmospheric scene behind the glass. Turn off for a plain dark canvas.</p>
           </div>
           <button
             type="button"

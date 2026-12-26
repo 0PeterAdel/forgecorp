@@ -19,6 +19,9 @@ try {
 
 const SHOTS = {
   desktopHome: "/tmp/forgecorp-desktop-home-1440x900.png",
+  desktopTooltip: "/tmp/forgecorp-desktop-tooltip-1440x900.png",
+  desktopOrbital: "/tmp/forgecorp-desktop-scene-orbital-1440x900.png",
+  desktopAurora: "/tmp/forgecorp-desktop-scene-aurora-1440x900.png",
   desktopBoardroom: "/tmp/forgecorp-desktop-boardroom-1440x900.png",
   mobileHome: "/tmp/forgecorp-mobile-home-390x844.png",
   mobileDrawer: "/tmp/forgecorp-mobile-drawer-390x844.png",
@@ -131,6 +134,67 @@ try {
   report.desktop.home = homeInfo;
   await shot(desktop, SHOTS.desktopHome);
 
+  // Rail tooltips + profile popover must float above the center panel.
+  const navRailBtn = desktop.locator('.desktop-rail .rail-btn[aria-label="Worktrees & diffs"]');
+  const avatarBtn = desktop.locator(".desktop-rail .rail-avatar");
+  const readTip = (selector) => desktop.locator(selector).evaluate((el) => {
+    const style = getComputedStyle(el, "::after");
+    const rect = el.getBoundingClientRect();
+    return {
+      content: style.content,
+      opacity: Number(style.opacity),
+      display: style.display,
+      zIndex: Number(style.zIndex),
+      width: parseFloat(style.width) || 0,
+      leftOffset: parseFloat(style.left) || 0,
+      railZ: Number(getComputedStyle(el.closest(".desktop-rail")).zIndex),
+      centerZ: Number(getComputedStyle(document.querySelector(".center-panel")).zIndex),
+      buttonRight: Math.round(rect.right),
+    };
+  });
+  await navRailBtn.hover();
+  await desktop.waitForTimeout(380);
+  const navTip = await readTip('.desktop-rail .rail-btn[aria-label="Worktrees & diffs"]');
+  await avatarBtn.hover();
+  await desktop.waitForTimeout(380);
+  const avatarTip = await readTip(".desktop-rail .rail-avatar");
+  await avatarBtn.click();
+  await desktop.waitForSelector(".profile-pop", { timeout: 4000 });
+  await desktop.waitForTimeout(280);
+  const avatarTipOpen = await readTip(".desktop-rail .rail-avatar");
+  await navRailBtn.hover();
+  await desktop.waitForTimeout(380);
+  const popInfo = await desktop.evaluate(() => {
+    const pop = document.querySelector(".profile-pop");
+    const style = getComputedStyle(pop);
+    const rect = pop.getBoundingClientRect();
+    const center = document.querySelector(".center-panel").getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    const navBtn = document.querySelector('.desktop-rail .rail-btn[aria-label="Worktrees & diffs"]');
+    const tipStyle = getComputedStyle(navBtn, "::after");
+    const tipRect = navBtn.getBoundingClientRect();
+    return {
+      left: Math.round(rect.left), top: Math.round(rect.top),
+      right: Math.round(rect.right), bottom: Math.round(rect.bottom),
+      inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
+      zIndex: Number(style.zIndex),
+      opacity: Number(style.opacity),
+      topMostAtCenter: Boolean(hit && pop.contains(hit)),
+      navTipOpacity: Number(tipStyle.opacity),
+      navTipContent: tipStyle.content,
+      navTipZ: Number(tipStyle.zIndex),
+      navTipLeft: Math.round(tipRect.right + (parseFloat(tipStyle.left) || 0)),
+      centerZ: Number(getComputedStyle(document.querySelector(".center-panel")).zIndex),
+      railZ: Number(getComputedStyle(document.querySelector(".desktop-rail")).zIndex),
+      avatarExpanded: document.querySelector(".desktop-rail .rail-avatar")?.getAttribute("aria-expanded"),
+      overlapsCenter: rect.right > center.left && rect.bottom > center.top,
+    };
+  });
+  await shot(desktop, SHOTS.desktopTooltip);
+  await avatarBtn.click();
+  await desktop.waitForFunction(() => !document.querySelector(".profile-pop"), null, { timeout: 4000 });
+  report.desktop.tooltip = { navTip, avatarTip, avatarTipOpen, popover: popInfo };
+
   // Model & harness selector: opens a live searchable catalog and closes with Escape.
   await desktop.locator(".model-pill").click();
   await desktop.waitForSelector(".model-pop .model-row", { timeout: 8000 });
@@ -152,6 +216,21 @@ try {
   const storedAccent = await desktop.evaluate(() => JSON.parse(localStorage.getItem("forgecorp.ui.v1") || "{}").accent);
   await desktop.locator(".swatch", { hasText: "Ice Cyan" }).click();
   await desktop.waitForFunction(() => document.documentElement.dataset.accent === "ice", null, { timeout: 4000 });
+
+  // Background scene picker: four scenes, persisted to localStorage, applied to <html>.
+  const sceneInfo = { buttons: await desktop.locator(".scene-option").count() };
+  await desktop.locator(".scene-option", { hasText: "Orbital" }).click();
+  await desktop.waitForFunction(() => document.documentElement.dataset.scene === "orbital", null, { timeout: 4000 });
+  sceneInfo.storedOrbital = await desktop.evaluate(() => JSON.parse(localStorage.getItem("forgecorp.ui.v1") || "{}").scene);
+  await desktop.waitForTimeout(650);
+  await shot(desktop, SHOTS.desktopOrbital);
+  await desktop.locator(".scene-option", { hasText: "Aurora" }).click();
+  await desktop.waitForFunction(() => document.documentElement.dataset.scene === "aurora", null, { timeout: 4000 });
+  await desktop.waitForTimeout(650);
+  await shot(desktop, SHOTS.desktopAurora);
+  await desktop.locator(".scene-option", { hasText: "Clouds" }).click();
+  await desktop.waitForFunction(() => document.documentElement.dataset.scene === "clouds", null, { timeout: 4000 });
+  report.desktop.scenes = sceneInfo;
 
   // Tokens & Fleet tab: ladder + ACE playbook section render real data.
   await desktop.locator('.drawer-tab', { hasText: "Tokens & Fleet" }).click();
@@ -322,6 +401,23 @@ try {
     && mobileDrawer.drawerWidth >= 330
     && mobileDrawer.overflowX <= 0;
 
+  const tooltipOk = navTip.opacity === 1
+    && navTip.content.includes("Worktrees")
+    && navTip.width > 0
+    && navTip.zIndex >= 120
+    && navTip.railZ > navTip.centerZ
+    && avatarTip.opacity === 1
+    && avatarTip.content.includes("Profile")
+    && avatarTipOpen.display === "none"
+    && popInfo.inViewport === true
+    && popInfo.topMostAtCenter === true
+    && popInfo.overlapsCenter === true
+    && popInfo.navTipOpacity === 1
+    && popInfo.avatarExpanded === "true"
+    && popInfo.zIndex >= 130
+    && popInfo.railZ > popInfo.centerZ;
+  const scenesOk = sceneInfo.buttons === 4 && sceneInfo.storedOrbital === "orbital";
+
   report.websocketsSeen = [...new Set(wsUrls)];
   report.ok = report.consoleErrors.length === 0
     && report.pageErrors.length === 0
@@ -330,11 +426,13 @@ try {
     && wsUrls.some((url) => url.endsWith("/ws/events"))
     && wsUrls.some((url) => url.endsWith("/ws/boardroom"))
     && desktopHomeOk
+    && tooltipOk
+    && scenesOk
     && desktopBoardroomOk
     && mobileOk
     && report.screenshots.every((file) => fs.existsSync(file));
   if (!report.ok) {
-    report.checks = { desktopHomeOk, desktopBoardroomOk, mobileOk };
+    report.checks = { desktopHomeOk, tooltipOk, scenesOk, desktopBoardroomOk, mobileOk };
   }
 } catch (error) {
   report.ok = false;

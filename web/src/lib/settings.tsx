@@ -8,6 +8,7 @@ const DEFAULTS: StaticSettings = {
   ambient: true,
   density: "comfortable",
   dir: "auto",
+  scene: "clouds",
 };
 
 interface SettingsValue {
@@ -35,6 +36,9 @@ function load(): StaticSettings {
       ambient: parsed.ambient !== false,
       density: parsed.density === "compact" ? "compact" : "comfortable",
       dir: ["auto", "ltr", "rtl"].includes(String(parsed.dir)) ? (parsed.dir as StaticSettings["dir"]) : "auto",
+      scene: ["clouds", "orbital", "aurora", "minimal"].includes(String(parsed.scene))
+        ? (parsed.scene as StaticSettings["scene"])
+        : DEFAULTS.scene,
     };
   } catch {
     return DEFAULTS;
@@ -54,6 +58,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     root.dataset.accent = ui.accent;
     root.dataset.density = ui.density;
     root.dataset.ambient = ui.ambient ? "on" : "off";
+    root.dataset.scene = ui.scene;
     root.dataset.reducedTransparency = ui.blur < 8 ? "true" : "false";
     root.style.setProperty("--glass-blur", `${ui.blur}px`);
   }, [ui]);
