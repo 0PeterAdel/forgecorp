@@ -29,12 +29,20 @@ and long multi-step tasks. MIT licensed.
   upstream, validated `skills/` library.
 - **ACE role playbooks:** deterministic `Generator → Reflector → Curator` loop
   with `helpful`/`harmful` tagging and auto-pruning to 40 active rules per role.
-- **Mobile control:** slate/snow mobile-first PWA with Board & Approvals,
-  Boardroom, and Fleet & Memory views, single-orchestrator Floor-Control voice
-  room (Gemini Live primary, `$0` Groq Whisper + Piper/Kokoro fallback),
-  bilingual (Arabic + English) meeting-to-tasks compiler backed by a validated
-  LLM planner with deterministic fallback, 1-tap approvals, real Telegram Bot
-  API long polling, and ntfy alerts with action headers.
+- **Liquid Glass command center:** React + TypeScript + Vite + Tailwind CSS +
+  Framer Motion app in `web/` compiled to static `web/dist/` and served by
+  FastAPI with SPA fallback (zero Node runtime on the VPS). Slim frosted icon
+  rail, browser-like thread tabs, atmospheric Home with floating glass
+  composer (workspace/mode/target pills, live FreeLLMAPI model selector,
+  Approve Gates / Full Auto pill, voice mic), Boardroom speaker floor, Sprint
+  board, Worktrees & Diffs, MCP Hub & Skills, and a collapsible telemetry /
+  customization drawer (Overview, Tokens & Fleet, Customize). On mobile it
+  collapses to a drawer + bottom nav with LTR/RTL message support.
+  Single-orchestrator Floor-Control voice room (Gemini Live primary, `$0`
+  Groq Whisper + Piper/Kokoro fallback), bilingual (Arabic + English)
+  meeting-to-tasks compiler backed by a validated LLM planner with
+  deterministic fallback, 1-tap approvals, real Telegram Bot API long polling,
+  and ntfy alerts with action headers.
 - **Deployment profiles:** `minimal-vps` (native/systemd), `full-local`
   (Docker Compose), `hybrid-worker` (A2A bridge + `tailscale serve` HTTPS).
 
@@ -146,7 +154,7 @@ forgecorp/
 │   ├── voice_room.py      # single floor-control room, serialized TTS, barge-in
 │   ├── meeting_compiler.py# bilingual transcript -> dependency-linked contracts
 │   └── telegram_bot.py    # commands, approvals, ntfy alerts
-web/                       # mobile-first PWA (vanilla JS, service worker)
+web/                       # React+TS+Vite+Liquid Glass UI (source -> dist/, service worker)
 skills/                    # SKILL.md library synced to MetaMCP namespaces
 config/                    # roles.yaml, policies.yaml, profiles/
 tests/                     # offline exit-gate test suites
@@ -192,33 +200,58 @@ tests/                     # offline exit-gate test suites
 
 ### HTTP API
 
-- `GET /api/health`, `GET /api/status`, `GET /api/roles`
-- `GET /api/tasks`, `POST /api/tasks`, `GET /api/tasks/{id}`
+- `GET /api/health`, `GET /api/status`, `GET /api/roles`, `GET/PUT /api/roles/config`
+- `GET /api/tasks`, `POST /api/tasks`, `GET /api/tasks/{id}`,
+  `POST /api/tasks/{id}/{pause|retry|cancel}`
 - `GET /api/diffs`, `GET /api/worktrees`
-- `GET /api/fleet`, `GET /api/cooldowns`, `GET /api/playbooks`, `GET /api/audit`
+- `GET /api/fleet`, `GET /api/cooldowns`, `GET /api/playbooks`,
+  `DELETE /api/playbooks/roles/{role}/rules/{rule_id}`, `GET /api/audit`
+- `GET /api/system/telemetry` (host RAM, uptime, task/token activity, services)
+- `GET /api/models` (live FreeLLMAPI catalog + configured harness ladder)
+- `GET /api/mcp` (server endpoints, internal tools, skill library)
+- `GET /api/threads`, `POST /api/threads`, `GET/PATCH/DELETE /api/threads/{id}`
+- `GET /api/settings`, `PUT /api/settings` (auto-launch, default mode/role, label)
+- `POST /api/chat` (explicit model/harness override via router, deterministic fallback)
 - `GET /api/voice/stack`, `POST /api/voice/transcribe` (raw audio body → text)
-- `POST /api/meeting/compile` (LLM planner with deterministic fallback)
+- `POST /api/meeting/compile` (LLM planner with deterministic fallback, `auto_launch`)
 - `GET /api/approvals`, `GET /api/approvals/{id}`
 - `POST /api/approvals/{id}/approve`, `POST /api/approvals/{id}/reject`
-- `WS /ws/events` (hello + live audit events), `WS /ws/boardroom` (voice/text)
+- `WS /ws/events` (hello + live audit events), `WS /ws/boardroom` (voice/text/reset)
 - `POST /mcp` Streamable HTTP MCP endpoint (also `GET /mcp`, `/sse`, `/messages`)
-- `GET /` serves the PWA shell (`web/`)
+- `GET /` and unknown non-API GET paths serve `web/dist/index.html` (SPA fallback)
 
-### PWA views (`web/`)
+### Glass Lab workspace (`web/`)
 
-1. **Board & Approvals** — Kanban columns (`READY`, `RUNNING`, `VERIFYING`,
-   `NEEDS HUMAN`, `DONE`), role/model/harness pills, 1-tap Approve/Reject
-   sprint cards, and a live WebSocket event stream.
-2. **Boardroom** — speaker floor for `@CTO`, `@Backend`, `@Frontend`,
-   `@Analyst`, `@QA`, push-to-talk microphone (MediaRecorder → `/api/voice/transcribe`
-   → boardroom socket), bilingual transcript with RTL support, text command
-   fallback, interrupt/barge-in, and “End meeting & compile sprint”.
-3. **Fleet & Memory** — FreeLLMAPI and harness health, active `Retry-After`
-   cooldowns, Git worktrees + diff, and per-role ACE playbook rules with
-   helpful/harmful scores.
+The frontend is React 19 + TypeScript + Vite 7 + Tailwind CSS v4 + Framer
+Motion with `lucide-react` icons and bundled Inter / JetBrains Mono fonts.
+`npm run build` in `web/` emits static `web/dist/` (hashed assets, no
+sourcemaps), which is committed so the VPS needs no Node runtime.
 
-PWA assets: `manifest.json` (plus legacy `manifest.webmanifest`), `icon.svg`,
-and `sw.js` app-shell service worker.
+1. **Home & Composer** — atmospheric indigo canvas with the ForgeCorp emblem,
+   floating glass composer (workspace, Direct Chat / Boardroom Meet /
+   Autonomous Sprint mode, target role), live FreeLLMAPI model/harness
+   selector, quick tuning, file-context attach, Approve Gates / Full Auto,
+   voice mic, and four quick-action pills (standup, feature, diffs, fleet).
+2. **Boardroom** — live speaker floor for `@CTO`, `@Backend`, `@Frontend`,
+   `@Analyst`, `@QA` over `/ws/boardroom` with push-to-talk (MediaRecorder →
+   `/api/voice/transcribe`), interrupt, bilingual RTL/LTR transcript, and
+   “End meeting & compile sprint” producing a 1-tap Approve & Launch card.
+3. **Sprint Board** — task creation, approval cards, six-column Kanban
+   (`ready`, `in_progress`, `blocked`, `needs_human`, `done`, `paused`), and
+   pause / retry / cancel controls backed by the task API.
+4. **Worktrees & Diffs / MCP Hub & Skills** — live Git worktree cards with
+   diff previews, MCP endpoints & tools, and the skills library.
+5. **Right drawer** — Overview (primary model, active tasks, gradient
+   sparkline, context estimate, uptime, Host RAM / worktrees / FreeLLMAPI
+   pool / cooldowns bars, services), Tokens & Fleet (capability ladders,
+   active cooldowns, ACE rules with prune), Customize (glass blur, four accent
+   palettes, ambient backdrop, density, RTL/LTR, auto-launch, workspace label,
+   per-role harness/tier/model editor writing `config/roles.yaml`).
+6. **Mobile** — at 390×844 the rail collapses to a hamburger sheet and a
+   four-button bottom nav, and the drawer becomes a slide-over sheet.
+
+Assets: `manifest.json` (plus legacy `manifest.webmanifest`), `icon.svg`,
+and `sw.js` service worker (hashed assets cache-first, API never cached).
 
 ## Development and tests
 
@@ -228,9 +261,17 @@ uv run pytest -m "not live"   # offline/dry-run suite only
 uv run pytest -m live -v      # real local FreeLLMAPI, opencode/codex/agy, live server
 uv run python scripts/memory_bench.py --profile minimal-vps --limit-mb 1800
 
-# Browser verification of the PWA (headless Chromium, 390x844 + desktop check)
-uv run python -m uvicorn forgecorp.interfaces.api:create_app --factory --port 8787 &
+# Build the frontend (required after changing web/src)
+cd web && npm install && npm run build && cd ..
+
+# Browser verification against a live server (headless Chromium)
+FORGECORP_FLOOR_TIMEOUT=1 FORGECORP_CHAT_TIMEOUT=2 FORGECORP_DISABLE_LLM_PLANNER=1 \
+  uv run python -m uvicorn forgecorp.interfaces.api:create_app --factory --port 8787 &
 node scripts/verify_pwa.mjs http://127.0.0.1:8787
+# -> /tmp/forgecorp-desktop-home-1440x900.png
+#    /tmp/forgecorp-desktop-boardroom-1440x900.png
+#    /tmp/forgecorp-mobile-home-390x844.png
+#    /tmp/forgecorp-mobile-drawer-390x844.png
 ```
 
 Exit-gate coverage includes real SQLite concurrency, real Git worktrees and

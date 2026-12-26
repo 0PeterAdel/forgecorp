@@ -77,3 +77,15 @@ Branch: `feat/forgecorp-v1` (no remote configured; PR not possible locally)
 - [x] Playwright headless Chromium verification at 390×844 + desktop (0 console/HTTP errors, 0 overflow, screenshots reviewed)
 - [x] Profile A memory benchmark: idle 58.5 MB / active 60.6 MB (< 1800 MB)
 - [x] `VERIFICATION_SCORECARD.md` and README live-integration docs
+
+## Phase 3 — Liquid Glass UI Overhaul (ODS + ChainOpera)
+
+- [x] Read all 9 UI/motion/QA skills under `.agents/skills/`; `.agents/`, `.local/` ignored, `web/dist` committable
+- [x] React 19 + TypeScript + Vite 7 + Tailwind v4 + Framer Motion + lucide-react frontend in `web/`
+- [x] Layered `backdrop-filter` glass tokens, accent palettes, ambient backdrop, density, RTL/LTR, reduced transparency
+- [x] 3-pane workspace: icon rail, thread tabs, Home hero + floating composer, Boardroom floor, Sprint board, Worktrees & Diffs, MCP Hub, right Overview / Tokens & Fleet / Customize drawer
+- [x] Mobile 390×844: bottom nav, hamburger sheet, slide-over drawer
+- [x] Backend endpoints: `/api/threads`, `/api/settings`, `/api/roles/config`, `/api/system/telemetry`, `/api/models`, `/api/mcp`, `/api/chat`, task pause/retry/cancel, ACE prune, compile `auto_launch`, boardroom `reset`
+- [x] DB schema v2 with automatic task-status migration; thread + settings persistence
+- [x] `tests/test_ui_api.py` (11 tests) + updated static/smoke tests for Vite assets
+- [x] Playwright `scripts/verify_pwa.mjs` rewritten: desktop 1440×900 Home/Boardroom+Approval+Customize, mobile 390×844 Home/Drawer; screenshots reviewed and polish fixes applied
