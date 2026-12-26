@@ -15,15 +15,15 @@ Branch: `feat/forgecorp-v1` (no remote configured; PR not possible locally)
 - [x] `config/roles.yaml` — personas, directed comms, preferred harness & ladder
 - [x] `forgecorp/cli.py` — `doctor` with RAM/OS/tool detection and profile recommendation
 - [x] Exit Gate: `uv run forgecorp doctor` prints live report; `uv run pytest tests/test_db.py` passes (15 passed with doctor tests)
-- [ ] Commit `feat(m0): ...`
+- [x] Commit `feat(m0): add sqlite wal core, roles config, and doctor cli` (fd58d8f)
 
 ## Milestone M1 — Capability Router & Fixed Task Contract (~120 MB RAM)
 
-- [ ] `routing/ladder.py` — tiered ladder, sticky channel affinity, cooldown failover
-- [ ] `routing/secret_proxy.py` — dummy `fc-local-*` tokens, real key injection, redaction
-- [ ] `routing/schema_norm.py` — flatten unions, 64-char tool names, 20 KiB output trim
-- [ ] `core/contract.py` — Layer 1 ≤ 3k chars, Layer 2 ≤ 12k chars, Layer 3 paged logs, Layer 4 handoff
-- [ ] Exit Gate: 429 failover test + contract size/secret test
+- [x] `routing/ladder.py` — tiered ladder, sticky channel affinity, cooldown failover
+- [x] `routing/secret_proxy.py` — dummy `fc-local-*` tokens, real key injection, redaction
+- [x] `routing/schema_norm.py` — flatten unions, 64-char tool names, 20 KiB output trim
+- [x] `core/contract.py` — Layer 1 ≤ 3k chars, Layer 2 ≤ 12k chars, Layer 3 paged logs, Layer 4 handoff
+- [x] Exit Gate: 429 failover test + contract size/secret test (26 passed)
 - [ ] Commit `feat(m1): ...`
 
 ## Milestone M2 — ACP Fleet & Long-Running Autonomy Loop (~350 MB RAM)
