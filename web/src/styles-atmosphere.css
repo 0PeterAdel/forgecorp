@@ -10,7 +10,7 @@
   animation-delay: var(--delay, 0s);
 }
 @keyframes star-twinkle {
-  0%, 100% { opacity: 0.3; }
+  0%, 100% { opacity: 0.45; }
   50% { opacity: 1; }
 }
 .cloud-band { animation: cloud-drift 34s ease-in-out infinite alternate; }

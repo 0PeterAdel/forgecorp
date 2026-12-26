@@ -37,6 +37,7 @@ import { channelLabel, contextEstimate, formatMb, formatUptime } from "../lib/fo
 import { useSettings } from "../lib/settings";
 import type { ThreadMessage } from "../types";
 import { Sparkline } from "./Sparkline";
+import { GlassSelect } from "./GlassSelect";
 
 interface Props {
   open: boolean;
@@ -601,28 +602,28 @@ function CustomizeTab({
               <article key={role.name} className="glass-soft role-editor">
                 <strong>{role.display_name}</strong>
                 <div className="role-edit-grid">
-                  <label className="field">
+                  <div className="field">
                     <span className="field-label">Harness</span>
-                    <select
-                      className="input select-input"
+                    <GlassSelect
+                      ariaLabel={`Harness for ${role.display_name}`}
+                      variant="input"
                       value={draft.harness}
-                      onChange={(event) => setDrafts((prev) => ({ ...prev, [role.name]: { ...draft, harness: event.target.value } }))}
-                    >
-                      {HARNESSES.map((name) => <option key={name} value={name}>{name}</option>)}
-                    </select>
-                  </label>
-                  <label className="field">
+                      onChange={(next) => setDrafts((prev) => ({ ...prev, [role.name]: { ...draft, harness: next } }))}
+                      options={HARNESSES.map((name) => ({ value: name, label: name }))}
+                      minWidth={150}
+                    />
+                  </div>
+                  <div className="field">
                     <span className="field-label">Tier</span>
-                    <select
-                      className="input select-input"
+                    <GlassSelect
+                      ariaLabel={`Tier for ${role.display_name}`}
+                      variant="input"
                       value={draft.tier}
-                      onChange={(event) => setDrafts((prev) => ({ ...prev, [role.name]: { ...draft, tier: event.target.value } }))}
-                    >
-                      {[...new Set([...TIERS, role.preferred_tier])].map((tier) => (
-                        <option key={tier} value={tier}>{tier}</option>
-                      ))}
-                    </select>
-                  </label>
+                      onChange={(next) => setDrafts((prev) => ({ ...prev, [role.name]: { ...draft, tier: next } }))}
+                      options={[...new Set([...TIERS, role.preferred_tier])].map((tier) => ({ value: tier, label: tier }))}
+                      minWidth={150}
+                    />
+                  </div>
                   <label className="field span-2">
                     <span className="field-label">Preferred model</span>
                     <input

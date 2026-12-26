@@ -158,9 +158,29 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
   }
 }
+/* Main workspace shells stay light so the atmospheric scene reads through them. */
+.glass.rail {
+  background: rgba(9, 17, 37, 0.42);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  backdrop-filter: blur(18px) saturate(1.4);
+}
+.glass.center-panel {
+  background: linear-gradient(165deg, rgba(9, 18, 40, 0.32) 0%, rgba(6, 13, 29, 0.16) 54%, rgba(5, 11, 26, 0.26) 100%);
+  -webkit-backdrop-filter: blur(12px) saturate(1.25);
+  backdrop-filter: blur(12px) saturate(1.25);
+  border-color: rgba(255, 255, 255, 0.15);
+}
+.glass.drawer {
+  background: rgba(8, 16, 35, 0.46);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  backdrop-filter: blur(16px) saturate(1.4);
+}
 [data-reduced-transparency="true"] .glass,
 [data-reduced-transparency="true"] .glass-strong,
 [data-reduced-transparency="true"] .glass-soft,
+[data-reduced-transparency="true"] .glass.center-panel,
+[data-reduced-transparency="true"] .glass.drawer,
+[data-reduced-transparency="true"] .glass.rail,
 [data-reduced-transparency="true"] .popover {
   background: rgba(11, 19, 36, 0.97);
   -webkit-backdrop-filter: none;
@@ -328,3 +348,81 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 .profile-pop { left: calc(100% + 12px); bottom: 0; width: 226px; display: grid; gap: 7px; z-index: 130; }
 [dir="rtl"] .profile-pop { left: auto; right: calc(100% + 12px); }
+
+/* ----------------------------------------------------------- glass select */
+.glass-select { position: relative; display: inline-flex; min-width: 0; max-width: 100%; }
+.glass-select.input { display: flex; width: 100%; }
+.glass-select-trigger {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 6px;
+  width: 100%; min-width: 0; cursor: pointer; text-align: start;
+  transition: background var(--duration-quick) ease, color var(--duration-quick) ease, border-color var(--duration-quick) ease;
+}
+.glass-select-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.glass-select-chev { flex: 0 0 auto; color: var(--dim); transition: transform var(--duration-quick) var(--ease-smooth-out), color var(--duration-quick) ease; }
+.glass-select.open .glass-select-chev { color: var(--accent-2); }
+.glass-select.chip .glass-select-trigger {
+  height: 27px; max-width: 190px; padding: 0 8px 0 9px; border-radius: 999px;
+  border: 1px solid transparent; background: transparent;
+  color: var(--muted); font-size: 11.5px; font-weight: 520;
+}
+.glass-select.chip .glass-select-trigger:hover,
+.glass-select.chip.open .glass-select-trigger { background: rgba(255, 255, 255, 0.07); color: var(--text); }
+.glass-select.chip.open .glass-select-trigger { border-color: var(--accent-line); }
+.glass-select.input .glass-select-trigger {
+  min-height: 36px; padding: 7px 10px; border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.13); background: rgba(6, 12, 26, 0.5);
+  color: var(--text); font-size: 12.5px;
+}
+.glass-select.input .glass-select-trigger:hover { border-color: rgba(255, 255, 255, 0.24); background: rgba(6, 12, 26, 0.64); }
+.glass-select.input.open .glass-select-trigger,
+.glass-select.input .glass-select-trigger:focus-visible { border-color: var(--accent-line); background: rgba(6, 12, 26, 0.72); }
+.glass-select-menu {
+  position: fixed; z-index: 160; display: flex; flex-direction: column; gap: 1px;
+  padding: 5px; border-radius: 14px; overflow-y: auto; overflow-x: hidden;
+  border: 1px solid var(--glass-border-strong);
+  background: rgba(11, 20, 40, 0.86);
+  -webkit-backdrop-filter: blur(28px) saturate(1.5); backdrop-filter: blur(28px) saturate(1.5);
+  box-shadow: 0 22px 52px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  overscroll-behavior: contain;
+}
+.glass-select-option {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  width: 100%; padding: 7px 9px; border: 0; border-radius: 9px; background: transparent;
+  color: var(--text-soft); font-size: 12.5px; font-weight: 500; text-align: start; line-height: 1.32;
+  transition: background var(--duration-quick) ease, color var(--duration-quick) ease;
+}
+.glass-select-option-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.glass-select-option-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.glass-select-option-hint { font-size: 10.5px; color: var(--dim); }
+.glass-select-option.active { background: rgba(255, 255, 255, 0.08); color: var(--text); }
+.glass-select-option.selected { color: var(--text); font-weight: 560; }
+.glass-select-option.selected.active { background: var(--accent-soft); }
+.glass-select-check { flex: 0 0 auto; color: var(--accent-2); opacity: 0; }
+.glass-select-option.selected .glass-select-check { opacity: 1; }
+.glass-select-empty { padding: 10px; font-size: 12px; color: var(--muted); }
+[data-reduced-transparency="true"] .glass-select-menu { background: rgba(11, 19, 36, 0.97); -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+/* ------------------------------------------------------------- scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(196, 224, 255, 0.3) transparent;
+}
+*::-webkit-scrollbar { width: 6px; height: 6px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, rgba(226, 242, 255, 0.4), rgba(148, 190, 255, 0.24));
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--accent-line);
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow: 0 0 8px var(--accent-soft);
+}
+*::-webkit-scrollbar-corner { background: transparent; }
+.canvas-body, .drawer-scroll, .drawer-body, .model-list, .diff, .diff-view,
+.glass-select-menu, pre, textarea, .terminal, .tool-log, .kanban {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(196, 224, 255, 0.32) transparent;
+}

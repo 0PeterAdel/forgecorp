@@ -129,10 +129,50 @@ try {
     services: document.querySelector(".primary-info .muted")?.textContent?.trim(),
     modelPill: document.querySelector(".model-select .pill-text")?.textContent?.trim(),
     metric: document.querySelector(".metric-number")?.textContent?.trim(),
+    nativeSelects: document.querySelectorAll("select").length,
+    glassSelects: document.querySelectorAll(".glass-select").length,
+    scrollbarWidth: getComputedStyle(document.querySelector(".canvas-body")).scrollbarWidth,
     overflowX: document.documentElement.scrollWidth - window.innerWidth,
   }));
   report.desktop.home = homeInfo;
   await shot(desktop, SHOTS.desktopHome);
+
+  // Custom GlassSelect: portaled fixed menu, checkmark, keyboard nav, Escape.
+  const modeSelect = desktop.locator('.composer .glass-select.chip .glass-select-trigger').first();
+  await modeSelect.click();
+  await desktop.waitForSelector(".glass-select-menu", { timeout: 4000 });
+  await desktop.waitForTimeout(320);
+  const glassSelectInfo = await desktop.evaluate(() => {
+    const menu = document.querySelector(".glass-select-menu");
+    const rect = menu.getBoundingClientRect();
+    const style = getComputedStyle(menu);
+    const parent = menu.parentElement;
+    return {
+      portalToBody: parent === document.body,
+      insideCenterPanel: document.querySelector(".center-panel").contains(menu),
+      position: style.position,
+      zIndex: Number(style.zIndex),
+      inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
+      options: menu.querySelectorAll(".glass-select-option").length,
+      activeCheckOpacity: Number(getComputedStyle(menu.querySelector(".glass-select-option.selected .glass-select-check")).opacity),
+      expanded: document.querySelector(".composer .glass-select.chip .glass-select-trigger")?.getAttribute("aria-expanded"),
+    };
+  });
+  await desktop.keyboard.press("ArrowDown");
+  await desktop.keyboard.press("Enter");
+  await desktop.waitForFunction(() => !document.querySelector(".glass-select-menu"), null, { timeout: 4000 });
+  glassSelectInfo.afterKeyboard = (await modeSelect.textContent())?.trim();
+  await modeSelect.click();
+  await desktop.waitForSelector(".glass-select-menu", { timeout: 4000 });
+  await desktop.keyboard.press("Escape");
+  await desktop.waitForFunction(() => !document.querySelector(".glass-select-menu"), null, { timeout: 4000 });
+  glassSelectInfo.closedOnEscape = (await modeSelect.getAttribute("aria-expanded")) === "false";
+  await modeSelect.click();
+  await desktop.waitForSelector(".glass-select-menu", { timeout: 4000 });
+  await desktop.locator(".glass-select-option", { hasText: "Mode: Direct Chat" }).click();
+  await desktop.waitForFunction(() => !document.querySelector(".glass-select-menu"), null, { timeout: 4000 });
+  glassSelectInfo.restored = (await modeSelect.textContent())?.trim();
+  report.desktop.glassSelect = glassSelectInfo;
 
   // Rail tooltips + profile popover must float above the center panel.
   const navRailBtn = desktop.locator('.desktop-rail .rail-btn[aria-label="Worktrees & diffs"]');
@@ -416,6 +456,20 @@ try {
     && popInfo.avatarExpanded === "true"
     && popInfo.zIndex >= 130
     && popInfo.railZ > popInfo.centerZ;
+  const glassSelectOk = report.desktop.home.nativeSelects === 0
+    && report.desktop.home.glassSelects >= 2
+    && report.desktop.home.scrollbarWidth === "thin"
+    && glassSelectInfo.portalToBody === true
+    && glassSelectInfo.insideCenterPanel === false
+    && glassSelectInfo.position === "fixed"
+    && glassSelectInfo.zIndex >= 100
+    && glassSelectInfo.inViewport === true
+    && glassSelectInfo.options === 3
+    && glassSelectInfo.activeCheckOpacity === 1
+    && glassSelectInfo.expanded === "true"
+    && glassSelectInfo.afterKeyboard?.includes("Boardroom Meet")
+    && glassSelectInfo.closedOnEscape === true
+    && glassSelectInfo.restored?.includes("Direct Chat");
   const scenesOk = sceneInfo.buttons === 4 && sceneInfo.storedOrbital === "orbital";
 
   report.websocketsSeen = [...new Set(wsUrls)];
@@ -428,11 +482,12 @@ try {
     && desktopHomeOk
     && tooltipOk
     && scenesOk
+    && glassSelectOk
     && desktopBoardroomOk
     && mobileOk
     && report.screenshots.every((file) => fs.existsSync(file));
   if (!report.ok) {
-    report.checks = { desktopHomeOk, tooltipOk, scenesOk, desktopBoardroomOk, mobileOk };
+    report.checks = { desktopHomeOk, tooltipOk, scenesOk, glassSelectOk, desktopBoardroomOk, mobileOk };
   }
 } catch (error) {
   report.ok = false;

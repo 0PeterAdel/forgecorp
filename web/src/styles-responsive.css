@@ -47,6 +47,8 @@
   .composer { padding: 9px 10px 8px; border-radius: 19px; }
   .composer-top { gap: 1px; }
   .composer-select { font-size: 11px; padding-left: 7px; padding-right: 22px; max-width: 164px; }
+  .glass-select.chip .glass-select-trigger { font-size: 11px; padding: 0 7px; max-width: 158px; }
+  .glass-select.chip .glass-select-chev { width: 11px; }
   .ghost-chip { font-size: 11px; padding: 0 7px; }
   .composer-input { font-size: 15px; }
   .tool-spacer { display: none; }

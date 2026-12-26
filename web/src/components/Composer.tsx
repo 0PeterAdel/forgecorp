@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import type { Channel, Mode, ModelsResponse, RoleInfo } from "../types";
 import { ModelSelector } from "./ModelSelector";
+import { GlassSelect } from "./GlassSelect";
 
 interface Props {
   workspaceLabel: string;
@@ -183,34 +184,30 @@ export function Composer({
           </AnimatePresence>
         </div>
 
-        <label className="composer-select-wrap">
-          <span className="sr-only">Conversation mode</span>
-          <select
-            className="composer-select"
-            value={mode}
-            onChange={(event) => onModeChange(event.target.value as Mode)}
-          >
-            <option value="direct">Mode: Direct Chat</option>
-            <option value="boardroom">Mode: Boardroom Meet</option>
-            <option value="sprint">Mode: Autonomous Sprint</option>
-          </select>
-          <ChevronDown size={12} strokeWidth={2} className="select-chev" aria-hidden="true" />
-        </label>
+        <GlassSelect
+          ariaLabel="Conversation mode"
+          variant="chip"
+          value={mode}
+          onChange={(next) => onModeChange(next as Mode)}
+          options={[
+            { value: "direct", label: "Mode: Direct Chat" },
+            { value: "boardroom", label: "Mode: Boardroom Meet" },
+            { value: "sprint", label: "Mode: Autonomous Sprint" },
+          ]}
+          minWidth={236}
+        />
 
-        <label className="composer-select-wrap">
-          <span className="sr-only">Target role</span>
-          <select
-            className="composer-select"
-            value={targetRole}
-            onChange={(event) => onTargetRoleChange(event.target.value)}
-          >
-            <option value="all">Target: All Team</option>
-            {roles.map((role) => (
-              <option key={role.name} value={role.name}>Target: {role.display_name}</option>
-            ))}
-          </select>
-          <ChevronDown size={12} strokeWidth={2} className="select-chev" aria-hidden="true" />
-        </label>
+        <GlassSelect
+          ariaLabel="Target role"
+          variant="chip"
+          value={targetRole}
+          onChange={onTargetRoleChange}
+          options={[
+            { value: "all", label: "Target: All Team" },
+            ...roles.map((role) => ({ value: role.name, label: `Target: ${role.display_name}` })),
+          ]}
+          minWidth={210}
+        />
       </div>
 
       <textarea

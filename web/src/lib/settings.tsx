@@ -60,6 +60,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     root.dataset.ambient = ui.ambient ? "on" : "off";
     root.dataset.scene = ui.scene;
     root.dataset.reducedTransparency = ui.blur < 8 ? "true" : "false";
+    if (ui.dir === "auto") root.removeAttribute("dir");
+    else root.dir = ui.dir;
     root.style.setProperty("--glass-blur", `${ui.blur}px`);
   }, [ui]);
 

@@ -13,27 +13,32 @@ function CloudsScene() {
   return (
     <svg className="scene scene-clouds" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
       <defs>
-        <radialGradient id="cl-moon" cx="76%" cy="20%" r="52%">
-          <stop offset="0%" stopColor="#f0f8ff" stopOpacity="0.8" />
-          <stop offset="18%" stopColor="#9bd6ff" stopOpacity="0.4" />
-          <stop offset="55%" stopColor="#5ea8ff" stopOpacity="0.14" />
+        <radialGradient id="cl-moon" cx="44%" cy="18%" r="46%">
+          <stop offset="0%" stopColor="#f0f8ff" stopOpacity="0.9" />
+          <stop offset="16%" stopColor="#a8dcff" stopOpacity="0.5" />
+          <stop offset="52%" stopColor="#5ea8ff" stopOpacity="0.18" />
           <stop offset="100%" stopColor="#7cc4ff" stopOpacity="0" />
         </radialGradient>
+        <radialGradient id="cl-moon-disc" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.98" />
+          <stop offset="42%" stopColor="#dcf1ff" stopOpacity="0.72" />
+          <stop offset="100%" stopColor="#8fd0ff" stopOpacity="0" />
+        </radialGradient>
         <radialGradient id="cl-haze" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="#a8dcff" stopOpacity="0.34" />
+          <stop offset="0%" stopColor="#b4e2ff" stopOpacity="0.46" />
           <stop offset="100%" stopColor="#5ea8ff" stopOpacity="0" />
         </radialGradient>
         <linearGradient id="cl-cloud-back" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#3d6cb0" stopOpacity="0.85" />
-          <stop offset="100%" stopColor="#09152b" stopOpacity="0.96" />
+          <stop offset="0%" stopColor="#6aa0ea" stopOpacity="0.96" />
+          <stop offset="100%" stopColor="#12274f" stopOpacity="0.98" />
         </linearGradient>
         <linearGradient id="cl-cloud-mid" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#4f83cc" stopOpacity="0.9" />
-          <stop offset="100%" stopColor="#0a1730" stopOpacity="0.98" />
+          <stop offset="0%" stopColor="#7bb2f7" stopOpacity="0.98" />
+          <stop offset="100%" stopColor="#132b58" stopOpacity="1" />
         </linearGradient>
         <linearGradient id="cl-cloud-front" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#2f5896" stopOpacity="0.98" />
-          <stop offset="100%" stopColor="#040a17" />
+          <stop offset="0%" stopColor="#4a7cc8" stopOpacity="1" />
+          <stop offset="100%" stopColor="#06122a" />
         </linearGradient>
         <linearGradient id="cl-rim" x1="0" y1="0" x2="1" y2="0">
           <stop offset="0%" stopColor="#9bdcff" stopOpacity="0" />
@@ -42,7 +47,7 @@ function CloudsScene() {
           <stop offset="100%" stopColor="#9bdcff" stopOpacity="0" />
         </linearGradient>
         <pattern id="cl-grid" width="80" height="80" patternUnits="userSpaceOnUse">
-          <path d="M80 0H0V80" fill="none" stroke="#9cc8ff" strokeOpacity="0.16" strokeWidth="0.8" />
+          <path d="M80 0H0V80" fill="none" stroke="#9cc8ff" strokeOpacity="0.22" strokeWidth="0.9" />
         </pattern>
         <radialGradient id="cl-grid-fade" cx="50%" cy="56%" r="54%">
           <stop offset="0%" stopColor="#fff" stopOpacity="0.9" />
@@ -52,7 +57,8 @@ function CloudsScene() {
         <mask id="cl-grid-mask"><rect width="1600" height="900" fill="url(#cl-grid-fade)" /></mask>
       </defs>
       <rect width="1600" height="900" fill="url(#cl-moon)" className="atmo-pulse" />
-      <ellipse cx="800" cy="668" rx="820" ry="150" fill="url(#cl-haze)" />
+      <circle cx="700" cy="150" r="58" fill="url(#cl-moon-disc)" className="atmo-pulse" />
+      <ellipse cx="800" cy="580" rx="840" ry="170" fill="url(#cl-haze)" />
       <g className="stars">
         {STARS.map((star, index) => (
           <circle
@@ -68,32 +74,32 @@ function CloudsScene() {
       <rect width="1600" height="900" fill="url(#cl-grid)" mask="url(#cl-grid-mask)" />
       <g className="cloud-band cloud-back">
         <path
-          d="M-120,650 C40,606 150,566 260,580 C350,592 400,552 500,560 C610,569 660,614 760,604 C880,592 940,544 1060,560 C1180,576 1240,620 1350,604 C1460,588 1540,564 1720,594 L1720,900 L-120,900 Z"
+          d="M-120,560 C40,506 150,466 260,480 C350,492 400,452 500,460 C610,469 660,514 760,504 C880,492 940,444 1060,460 C1180,476 1240,520 1350,504 C1460,488 1540,464 1720,494 L1720,900 L-120,900 Z"
           fill="url(#cl-cloud-back)"
         />
         <path
-          d="M-120,650 C40,606 150,566 260,580 C350,592 400,552 500,560 C610,569 660,614 760,604 C880,592 940,544 1060,560 C1180,576 1240,620 1350,604 C1460,588 1540,564 1720,594"
-          fill="none" stroke="url(#cl-rim)" strokeWidth="2.6"
+          d="M-120,560 C40,506 150,466 260,480 C350,492 400,452 500,460 C610,469 660,514 760,504 C880,492 940,444 1060,460 C1180,476 1240,520 1350,504 C1460,488 1540,464 1720,494"
+          fill="none" stroke="url(#cl-rim)" strokeWidth="3.2"
         />
       </g>
       <g className="cloud-band cloud-mid">
         <path
-          d="M-120,730 C60,698 190,648 330,672 C430,690 520,646 650,656 C780,666 850,706 990,698 C1130,690 1210,646 1340,662 C1470,678 1560,706 1720,682 L1720,900 L-120,900 Z"
+          d="M-120,650 C60,608 190,558 330,582 C430,600 520,556 650,566 C780,576 850,616 990,608 C1130,600 1210,556 1340,572 C1470,588 1560,616 1720,592 L1720,900 L-120,900 Z"
           fill="url(#cl-cloud-mid)"
         />
         <path
-          d="M-120,730 C60,698 190,648 330,672 C430,690 520,646 650,656 C780,666 850,706 990,698 C1130,690 1210,646 1340,662 C1470,678 1560,706 1720,682"
-          fill="none" stroke="url(#cl-rim)" strokeWidth="2.8" opacity="0.95"
+          d="M-120,650 C60,608 190,558 330,582 C430,600 520,556 650,566 C780,576 850,616 990,608 C1130,600 1210,556 1340,572 C1470,588 1560,616 1720,592"
+          fill="none" stroke="url(#cl-rim)" strokeWidth="3.4" opacity="0.98"
         />
       </g>
       <g className="cloud-band cloud-front">
         <path
-          d="M-120,800 C80,762 240,750 420,772 C560,788 660,756 820,764 C980,772 1100,802 1260,786 C1400,772 1540,752 1720,776 L1720,900 L-120,900 Z"
+          d="M-120,740 C80,700 240,688 420,710 C560,726 660,694 820,702 C980,710 1100,738 1260,722 C1400,708 1540,688 1720,712 L1720,900 L-120,900 Z"
           fill="url(#cl-cloud-front)"
         />
         <path
-          d="M-120,800 C80,762 240,750 420,772 C560,788 660,756 820,764 C980,772 1100,802 1260,786 C1400,772 1540,752 1720,776"
-          fill="none" stroke="url(#cl-rim)" strokeWidth="2.2" opacity="0.8"
+          d="M-120,740 C80,700 240,688 420,710 C560,726 660,694 820,702 C980,710 1100,738 1260,722 C1400,708 1540,688 1720,712"
+          fill="none" stroke="url(#cl-rim)" strokeWidth="2.8" opacity="0.88"
         />
       </g>
     </svg>

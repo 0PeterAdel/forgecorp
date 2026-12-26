@@ -13,6 +13,7 @@ import {
 import type { ApprovalCard as ApprovalCardType, FeedEntry, TaskItem } from "../types";
 import { roleBadge, taskStatusLabel } from "../lib/format";
 import { ApprovalCard } from "./ApprovalCard";
+import { GlassSelect } from "./GlassSelect";
 
 interface Props {
   tasks: TaskItem[];
@@ -129,14 +130,16 @@ export function BoardView({
               <span className="field-label">Title</span>
               <input className="input" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Add export endpoint" />
             </label>
-            <label className="field">
+            <div className="field">
               <span className="field-label">Role</span>
-              <select className="input select-input" value={role} onChange={(event) => setRole(event.target.value)}>
-                {roles.map((item) => (
-                  <option key={item.name} value={item.name}>{item.display_name}</option>
-                ))}
-              </select>
-            </label>
+              <GlassSelect
+                ariaLabel="Task role"
+                variant="input"
+                value={role}
+                onChange={setRole}
+                options={roles.map((item) => ({ value: item.name, label: item.display_name }))}
+              />
+            </div>
             <label className="field span-2">
               <span className="field-label">Goal / instructions</span>
               <textarea className="input textarea" rows={2} value={goal} onChange={(event) => setGoal(event.target.value)} placeholder="Describe the outcome and constraints." />
