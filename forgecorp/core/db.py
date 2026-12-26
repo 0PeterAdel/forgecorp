@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     role TEXT NOT NULL DEFAULT 'backend',
     status TEXT NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'ready', 'in_progress', 'blocked',
-                          'done', 'failed', 'needs_human')),
+                          'done', 'failed', 'needs_human', 'paused', 'cancelled')),
     priority INTEGER NOT NULL DEFAULT 0,
     acceptance_criteria TEXT NOT NULL DEFAULT '[]',
     branch TEXT,
@@ -174,6 +174,23 @@ CREATE TABLE IF NOT EXISTS approval_cards (
     created_at TEXT NOT NULL,
     decided_at TEXT,
     decided_by TEXT
+);
+
+CREATE TABLE IF NOT EXISTS threads (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'chat',
+    mode TEXT NOT NULL DEFAULT 'direct',
+    role TEXT NOT NULL DEFAULT 'all',
+    messages TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 """
 
@@ -333,7 +350,53 @@ class Database:
     def init_schema(self) -> None:
         with self._lock, self.connect() as conn:
             conn.executescript(_SCHEMA)
+            self._migrate_task_statuses(conn)
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+    def _migrate_task_statuses(self, conn: sqlite3.Connection) -> None:
+        """Expand the legacy tasks.status CHECK constraint in place (v1 -> v2)."""
+        row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'").fetchone()
+        if row is None or "'paused'" in (row["sql"] or ""):
+            return
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute(
+                """CREATE TABLE tasks_v2 (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    goal TEXT NOT NULL,
+                    goal_ancestry TEXT NOT NULL DEFAULT '[]',
+                    parent_id TEXT,
+                    role TEXT NOT NULL DEFAULT 'backend',
+                    status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (status IN ('pending', 'ready', 'in_progress', 'blocked',
+                                          'done', 'failed', 'needs_human', 'paused', 'cancelled')),
+                    priority INTEGER NOT NULL DEFAULT 0,
+                    acceptance_criteria TEXT NOT NULL DEFAULT '[]',
+                    branch TEXT,
+                    base_commit TEXT,
+                    owner_agent TEXT,
+                    attempt INTEGER NOT NULL DEFAULT 0,
+                    lease_expires_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )"""
+            )
+            columns = (
+                "id, title, goal, goal_ancestry, parent_id, role, status, priority, "
+                "acceptance_criteria, branch, base_commit, owner_agent, attempt, "
+                "lease_expires_at, created_at, updated_at"
+            )
+            conn.execute(f"INSERT INTO tasks_v2 ({columns}) SELECT {columns} FROM tasks")
+            conn.execute("DROP TABLE tasks")
+            conn.execute("ALTER TABLE tasks_v2 RENAME TO tasks")
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.execute("PRAGMA foreign_keys=ON")
 
     # ------------------------------------------------------------------ tasks
     def add_task(
@@ -501,7 +564,7 @@ class Database:
             return cursor.rowcount == 1
 
     def finish_task(self, task_id: str, status: str = "done") -> None:
-        if status not in {"done", "failed", "needs_human", "ready", "blocked"}:
+        if status not in {"done", "failed", "needs_human", "ready", "blocked", "paused", "cancelled"}:
             raise ValueError(f"Unsupported task status: {status}")
         with self.transaction() as conn:
             conn.execute(
@@ -509,6 +572,36 @@ class Database:
                 (status, iso(utcnow()), task_id),
             )
         self.refresh_blocked_tasks()
+
+    def control_task(self, task_id: str, action: str) -> Task:
+        """Apply a human task control: pause, resume/retry, or cancel."""
+        if action not in {"pause", "retry", "cancel"}:
+            raise ValueError(f"Unsupported task action: {action}")
+        with self.transaction() as conn:
+            row = conn.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            if row is None:
+                raise KeyError(task_id)
+            current = row["status"]
+            if action == "pause":
+                if current not in {"pending", "ready", "blocked"}:
+                    raise ValueError(f"Cannot pause a task in status '{current}'")
+                target = "paused"
+            elif action == "cancel":
+                if current in {"done", "cancelled"}:
+                    raise ValueError(f"Cannot cancel a task in status '{current}'")
+                target = "cancelled"
+            else:
+                if current not in {"paused", "cancelled", "failed", "needs_human", "blocked"}:
+                    raise ValueError(f"Cannot retry a task in status '{current}'")
+                target = "ready"
+            conn.execute(
+                """UPDATE tasks SET status = ?, owner_agent = NULL, lease_expires_at = NULL,
+                       updated_at = ? WHERE id = ?""",
+                (target, iso(utcnow()), task_id),
+            )
+        if action == "retry":
+            self.refresh_blocked_tasks()
+        return self.get_task(task_id)
 
     # ------------------------------------------------------------ file leases
     def acquire_lease(
@@ -881,3 +974,79 @@ class Database:
                 (status, iso(utcnow()), decided_by, card_id),
             )
             return cursor.rowcount == 1
+
+    # ---------------------------------------------------------------- threads
+    @staticmethod
+    def _thread_row(row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        item["messages"] = json.loads(item.get("messages") or "[]")
+        item["message_count"] = len(item["messages"])
+        return item
+
+    def create_thread(self, thread_id: str, title: str, *, kind: str = "chat",
+                      mode: str = "direct", role: str = "all") -> dict[str, Any]:
+        now = iso(utcnow())
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO threads (id, title, kind, mode, role, messages, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, '[]', ?, ?)""",
+                (thread_id, title, kind, mode, role, now, now),
+            )
+        return self.get_thread(thread_id)
+
+    def list_threads(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM threads ORDER BY updated_at DESC").fetchall()
+        return [self._thread_row(row) for row in rows]
+
+    def get_thread(self, thread_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
+        if row is None:
+            raise KeyError(thread_id)
+        return self._thread_row(row)
+
+    def update_thread(self, thread_id: str, *, title: str | None = None,
+                      messages: list[dict[str, Any]] | None = None,
+                      kind: str | None = None, mode: str | None = None,
+                      role: str | None = None) -> dict[str, Any]:
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
+            if row is None:
+                raise KeyError(thread_id)
+            conn.execute(
+                """UPDATE threads SET title = ?, kind = ?, mode = ?, role = ?, messages = ?, updated_at = ?
+                   WHERE id = ?""",
+                (
+                    title if title is not None else row["title"],
+                    kind if kind is not None else row["kind"],
+                    mode if mode is not None else row["mode"],
+                    role if role is not None else row["role"],
+                    json.dumps(messages, ensure_ascii=False) if messages is not None else row["messages"],
+                    iso(utcnow()),
+                    thread_id,
+                ),
+            )
+        return self.get_thread(thread_id)
+
+    def delete_thread(self, thread_id: str) -> bool:
+        with self.transaction() as conn:
+            cursor = conn.execute("DELETE FROM threads WHERE id = ?", (thread_id,))
+            return cursor.rowcount == 1
+
+    # --------------------------------------------------------------- settings
+    def get_settings(self) -> dict[str, str]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT key, value FROM app_settings").fetchall()
+        return {row["key"]: row["value"] for row in rows}
+
+    def set_settings(self, values: dict[str, Any]) -> dict[str, str]:
+        now = iso(utcnow())
+        with self.transaction() as conn:
+            for key, value in values.items():
+                conn.execute(
+                    """INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+                       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at""",
+                    (key, json.dumps(value, ensure_ascii=False), now),
+                )
+        return self.get_settings()

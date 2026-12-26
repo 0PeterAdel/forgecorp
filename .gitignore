@@ -3,7 +3,7 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .venv/
-dist/
+/dist/
 build/
 .pytest_cache/
 .mypy_cache/
@@ -26,3 +26,10 @@ logs/
 .freebuff/
 .DS_Store
 node_modules/
+
+# Local agent skill symlinks (never committed)
+.agents/
+.local/
+
+# TypeScript incremental build cache
+*.tsbuildinfo

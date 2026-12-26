@@ -96,17 +96,26 @@ def test_health_status_tasks_and_diffs(env) -> None:
 
 
 def test_pwa_static_assets_and_websocket_hello(env) -> None:
+    import re
+
     client = TestClient(env["app"])
     root = client.get("/")
     assert root.status_code == 200
     assert "ForgeCorp" in root.text and "manifest.json" in root.text
-    assert client.get("/app.js").status_code == 200
-    assert client.get("/styles.css").status_code == 200
+    # The React/Vite bundle is served from web/dist; every referenced asset loads.
+    assets = re.findall(r'(?:src|href)="(/assets/[^"]+)"', root.text)
+    assert assets, "built index.html must reference hashed Vite assets"
+    for asset in assets:
+        assert client.get(asset).status_code == 200, asset
     manifest = client.get("/manifest.json").json()
     assert client.get("/manifest.webmanifest").status_code == 200
     assert client.get("/icon.svg").status_code == 200
     assert manifest["display"] == "standalone"
     assert client.get("/sw.js").status_code == 200
+    # SPA fallback serves the app shell for client-side routes, API stays 404.
+    deep = client.get("/board/sprint-42")
+    assert deep.status_code == 200 and "ForgeCorp" in deep.text
+    assert client.get("/api/does-not-exist").status_code == 404
 
     with client.websocket_connect("/ws/events") as websocket:
         hello = websocket.receive_json()

@@ -242,8 +242,12 @@ def test_live_server_websocket_pwa_and_meeting_dispatch_flow(tmp_path: Path) -> 
                 time.sleep(0.1)
         assert healthy, log_path.read_text(encoding="utf-8", errors="replace")[-800:]
 
-        # 1) All PWA static assets load with zero 404s.
-        for asset in ["/", "/index.html", "/styles.css", "/app.js", "/manifest.json", "/icon.svg", "/sw.js", "/manifest.webmanifest"]:
+        # 1) All PWA static assets load with zero 404s (index + every hashed Vite asset).
+        index = httpx.get(f"{base}/", timeout=5.0)
+        assert index.status_code == 200 and "ForgeCorp" in index.text
+        assets = __import__("re").findall(r'(?:src|href)="(/assets/[^"]+)"', index.text)
+        assert assets, "built index.html must reference Vite assets"
+        for asset in ["/index.html", "/manifest.json", "/icon.svg", "/sw.js", "/manifest.webmanifest", "/board/deep-link", *assets]:
             response = httpx.get(f"{base}{asset}", timeout=5.0)
             assert response.status_code == 200, f"{asset} -> {response.status_code}"
         manifest = httpx.get(f"{base}/manifest.json", timeout=5.0).json()

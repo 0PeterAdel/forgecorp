@@ -494,6 +494,87 @@ class CapabilityRouter:
             return {"live": None, "provider": "custom_transport"}
         return await health()
 
+    # -------------------------------------------------------------- override
+    async def complete_channel(
+        self,
+        role_name: str,
+        messages: list[dict[str, Any]],
+        *,
+        model: str,
+        harness: str | None = None,
+        **extra: Any,
+    ) -> RouterResult:
+        """Run one completion on an explicit model/harness chosen by the user."""
+        now = self._now()
+        role = self.role(role_name)
+        harness_name = harness or role.preferred_harness or "opencode"
+        if model.startswith("freellmapi/") or harness_name == "opencode" and "/" not in model:
+            provider = "freellmapi"
+            model_id = model if model.startswith("freellmapi/") else f"freellmapi/{model}"
+        elif "/" in model:
+            prefix = model.split("/", 1)[0]
+            provider = prefix
+            model_id = model
+        else:
+            provider = harness_name
+            model_id = model
+        entry = LadderEntry(
+            tier=role.preferred_tier or "strong",
+            harness=harness_name,
+            model=model_id,
+            provider=provider,
+        )
+        attempts = [Attempt(entry.channel_key, entry.tier, entry.harness, entry.model, 0)]
+        if self.db.is_cooled_down(entry.channel_key, now):
+            raise AllChannelsExhausted(role_name, [], {entry.channel_key: self.cooldowns(role_name, now).get(entry.channel_key, "")})
+        prepared: list[dict[str, Any]] = []
+        for message in messages:
+            item = dict(message)
+            if isinstance(item.get("content"), str) and message.get("role") in {"tool", "function"}:
+                item["content"] = truncate_tool_output(item["content"])
+            prepared.append(item)
+        request: dict[str, Any] = {"messages": prepared, "role": role_name}
+        for key in ("temperature", "max_tokens", "response_format"):
+            if extra.get(key) is not None:
+                request[key] = extra[key]
+        try:
+            response = await self._send(entry, request)
+        except Exception as exc:  # noqa: BLE001 - network failure behaves like 599
+            response = TransportResponse(status_code=599, body={"error": {"message": str(exc)}})
+        attempts[0].status_code = response.status_code
+        if 200 <= response.status_code < 400:
+            self._sticky[role_name] = entry.channel_key
+            self.db.audit(
+                "router.success",
+                actor=role_name,
+                target=entry.channel_key,
+                detail={"tier": entry.tier, "attempts": 1, "override": True},
+            )
+            return RouterResult(
+                role=role_name,
+                entry=entry,
+                response=response,
+                content=extract_content(response.body),
+                attempts=attempts,
+                switched=False,
+            )
+        if is_quota_response(response):
+            retry_after = parse_retry_after(header_value(response.headers, "retry-after"), now)
+            seconds = retry_after if retry_after is not None else self.default_cooldown_seconds
+            self.db.set_cooldown(
+                entry.channel_key,
+                cooldown_until=now + timedelta(seconds=seconds),
+                retry_after_seconds=retry_after,
+                channel=f"{entry.provider}:{entry.harness}",
+                provider=entry.provider,
+                model=entry.model,
+                reason=f"http_{response.status_code}",
+            )
+            attempts[0].error = "quota_or_rate_limit"
+        else:
+            attempts[0].error = _error_text(response.body)[:200]
+        raise AllChannelsExhausted(role_name, attempts, self.cooldowns(role_name, self._now()))
+
     # ------------------------------------------------------------- complete
     async def complete(
         self,

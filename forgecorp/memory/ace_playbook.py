@@ -167,6 +167,27 @@ class ACEMemory:
         self.db.audit("ace.reflect", actor="reflector", target=role, detail=event)
         return event
 
+    def deactivate_rule(self, rule_id: int, role: str | None = None) -> bool:
+        """Human prune: deactivate one playbook rule without deleting history."""
+        now = iso(utcnow())
+        with self.db.transaction() as conn:
+            if role is not None:
+                clean_role = role.strip().lstrip("@").lower()
+                row = conn.execute(
+                    "SELECT id, role FROM playbook_rules WHERE id = ? AND role = ?",
+                    (rule_id, clean_role),
+                ).fetchone()
+            else:
+                row = conn.execute("SELECT id, role FROM playbook_rules WHERE id = ?", (rule_id,)).fetchone()
+            if row is None:
+                return False
+            conn.execute(
+                "UPDATE playbook_rules SET active = 0, updated_at = ? WHERE id = ?", (now, rule_id)
+            )
+            target_role = row["role"]
+        self.db.audit("ace.rule_pruned", actor="human", target=target_role, detail={"rule_id": rule_id})
+        return True
+
     def tag_rule(self, rule_id: int, tag: str) -> None:
         if tag not in {"helpful", "harmful", "neutral"}:
             raise ValueError(f"invalid tag: {tag}")
