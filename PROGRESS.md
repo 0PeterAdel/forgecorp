@@ -61,3 +61,19 @@ Branch: `feat/forgecorp-v1` (no remote configured; PR not possible locally)
 - [x] `README.md` quickstart + license + env docs
 - [x] Exit Gate: full pytest suite 103 passed; init + up smoke test RSS 56.4 MB idle / 58.6 MB active < 1.8 GB; no hardcoded secrets/user paths
 - [x] Commit `feat(m5): add deployment profiles, workspace cli, a2a bridge, and packaging`
+
+## Phase 2 — Staff Engineer Audit & Live Hardening
+
+- [x] `AUDIT_REPORT.md` with every stub, fake default, and unverified flag assumption
+- [x] `.env` loader + `doctor` detects `/opt/Antigravity/antigravity`, direct `~/.local/bin/agy`, and live FreeLLMAPI `/v1/models`
+- [x] Real `opencode acp` hardening (`session/cancel`, stderr diagnostics) + real `codex exec --json` / `codex exec resume --json` session
+- [x] FreeLLMAPI dynamic model discovery (378 models), legacy alias mapping, real roles models, tool normalization wired, mixed-case `Retry-After`
+- [x] MCP Streamable HTTP (`/mcp`) + legacy SSE (`/sse`, `/messages`), bearer auth, protocol negotiation
+- [x] Real Telegram Bot API polling/buttons/answerCallback/voice download + ntfy Actions headers (`dry_run` test-only)
+- [x] Real voice stack: Gemini Live `BidiGenerateContent` client, Groq Whisper multipart ASR, Piper/Kokoro TTS, LLM floor coordinator, `/ws/boardroom`
+- [x] LLM-backed meeting planner with strict Pydantic validation + deterministic fallback
+- [x] Mobile-first slate/snow PWA: Board & Approvals, Boardroom, Fleet & Memory, `manifest.json`, `sw.js`, real WebSockets
+- [x] `tests/test_live_integration.py` (`live` marker): FreeLLMAPI router, real opencode ACP + pytest gate, codex exec/resume, agy ACP handshake, live uvicorn/WS/PWA/MCP flow
+- [x] Playwright headless Chromium verification at 390×844 + desktop (0 console/HTTP errors, 0 overflow, screenshots reviewed)
+- [x] Profile A memory benchmark: idle 58.5 MB / active 60.6 MB (< 1800 MB)
+- [x] `VERIFICATION_SCORECARD.md` and README live-integration docs
