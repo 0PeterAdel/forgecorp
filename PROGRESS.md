@@ -1,0 +1,63 @@
+# ForgeCorp v1.0 — Progress Tracker
+
+Branch: `feat/forgecorp-v1` (no remote configured; PR not possible locally)
+
+## Milestone M0 — Core Skeleton & CLI (~50 MB RAM)
+
+- [x] Inspect environment (Python, uv, Git, local CLIs, RAM, OS)
+- [x] `pyproject.toml` with `uv`, Python 3.12+, console script `forgecorp`
+- [x] `forgecorp/core/db.py` — SQLite WAL schema: `tasks`, `dependencies`, `file_leases`, `agent_mail`, `runs`, `provider_cooldowns`, `audit_log`
+- [x] Atomic task checkout + dependency graph + ready queue
+- [x] Advisory TTL file leases with overlap checks
+- [x] Agent Mail inbox + FTS5 search
+- [x] Provider cooldown table with authoritative `Retry-After` preservation
+- [x] Hash-chained audit log
+- [x] `config/roles.yaml` — personas, directed comms, preferred harness & ladder
+- [x] `forgecorp/cli.py` — `doctor` with RAM/OS/tool detection and profile recommendation
+- [x] Exit Gate: `uv run forgecorp doctor` prints live report; `uv run pytest tests/test_db.py` passes (15 passed with doctor tests)
+- [ ] Commit `feat(m0): ...`
+
+## Milestone M1 — Capability Router & Fixed Task Contract (~120 MB RAM)
+
+- [ ] `routing/ladder.py` — tiered ladder, sticky channel affinity, cooldown failover
+- [ ] `routing/secret_proxy.py` — dummy `fc-local-*` tokens, real key injection, redaction
+- [ ] `routing/schema_norm.py` — flatten unions, 64-char tool names, 20 KiB output trim
+- [ ] `core/contract.py` — Layer 1 ≤ 3k chars, Layer 2 ≤ 12k chars, Layer 3 paged logs, Layer 4 handoff
+- [ ] Exit Gate: 429 failover test + contract size/secret test
+- [ ] Commit `feat(m1): ...`
+
+## Milestone M2 — ACP Fleet & Long-Running Autonomy Loop (~350 MB RAM)
+
+- [ ] `harnesses/acp_client.py` — unified stdio JSON-RPC client + fake harness fixture
+- [ ] `harnesses/pi_sandbox.py` — bwrap / Docker sandbox runner
+- [ ] `core/orchestrator.py` — fresh session per subtask, verification gate, retries/switches, handoff
+- [ ] Exit Gate: exhaustive failover handoff test until `pytest` exits 0
+- [ ] Commit `feat(m2): ...`
+
+## Milestone M3 — Team Collaboration, MCP Hub & ACE Memory (~700 MB RAM)
+
+- [ ] `core/worktree.py` — integration branch, per-agent worktrees, leases, merge steward, CI loop
+- [ ] `core/policy.py` — directed comms + Policy-as-Code gates
+- [ ] `mcp_hub/internal_mcp.py` — agent_mail, file_lease, session_read, memory tools
+- [ ] `mcp_hub/metamcp_sync.py` — namespace config, Composio upstream, skills sync
+- [ ] `memory/ace_playbook.py` — helpful/harmful tagging + 40-rule auto-prune
+- [ ] `skills/` — unified SKILL.md library
+- [ ] Exit Gate: 4-role worktree/mail integration test + ACE rule creation
+- [ ] Commit `feat(m3): ...`
+
+## Milestone M4 — Live Voice Meet & Mobile Control (~1.1 GB RAM)
+
+- [ ] `interfaces/api.py` + `web/` mobile-first PWA
+- [ ] `interfaces/voice_room.py` — single floor-control, serialized TTS, barge-in, Gemini Live + $0 fallback
+- [ ] `interfaces/meeting_compiler.py` — bilingual transcript → dependency-linked contracts
+- [ ] `interfaces/telegram_bot.py` + ntfy alerts
+- [ ] Exit Gate: bilingual meeting-to-tasks + approval card + execution start
+- [ ] Commit `feat(m4): ...`
+
+## Milestone M5 — Deployment Profiles & v1.0 Packaging
+
+- [ ] `forgecorp init` / `forgecorp up` for `minimal-vps`, `full-local`, `hybrid-worker`
+- [ ] `config/profiles/*` + memory benchmark script
+- [ ] `README.md` quickstart + license + env docs
+- [ ] Exit Gate: init + up smoke test < 1.8 GB RAM, full pytest green, no secrets/hardcoded paths
+- [ ] Commit `feat(m5): ...`
