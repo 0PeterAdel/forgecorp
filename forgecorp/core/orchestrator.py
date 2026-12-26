@@ -34,11 +34,11 @@ from forgecorp.core.contract import (
 from forgecorp.core.db import Database, Task, iso, utcnow
 from forgecorp.harnesses.acp_client import (
     ACPError,
-    ACPSession,
     HarnessQuotaExhausted,
     HarnessSoftDenied,
     HarnessSpec,
     default_harness_specs,
+    open_harness_session,
 )
 from forgecorp.routing.ladder import LadderEntry, RoleConfig, RoleRegistry, load_roles
 from forgecorp.routing.secret_proxy import build_agent_env, redact_secrets
@@ -182,11 +182,18 @@ class Orchestrator:
         permissions: list[str] = []
         if harness == "agy":
             permissions = list(defaults["agy"].permissions_allow)
+        command = list(self.harness_commands[harness])
+        protocol = "acp"
+        if harness == "codex" and command[1:2] == ["exec"]:
+            protocol = "codex-exec"
+        elif harness in defaults and defaults[harness].command == command:
+            protocol = defaults[harness].protocol
         return HarnessSpec(
             name=harness,
-            command=list(self.harness_commands[harness]),
+            command=command,
             permissions_allow=permissions,
             prompt_timeout=self.prompt_timeout,
+            protocol=protocol,
         )
 
     def _agent_env(self, session_id: str) -> dict[str, str]:
@@ -375,7 +382,7 @@ class Orchestrator:
                     contract=contract.model_dump(mode="json"),
                 )
 
-                session = ACPSession(
+                session = open_harness_session(
                     self._spec_for(harness),
                     self.repo_path,
                     env=self._agent_env(session_id),

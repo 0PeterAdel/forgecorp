@@ -9,21 +9,29 @@ import platform
 import shutil
 import subprocess
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Mapping
 
 from forgecorp import __version__
+from forgecorp.env import load_dotenv
 
 TOOL_SPECS: dict[str, tuple[list[str], str]] = {
     "opencode": (["opencode", "--version"], "ACP harness (OpenCode + FreeLLMAPI)"),
-    "codex": (["codex", "--version"], "OpenAI Codex CLI"),
-    "agy": (["agy", "--version"], "Google Antigravity CLI"),
+    "codex": (["codex", "--version"], "OpenAI Codex CLI (codex exec --json fallback)"),
+    "agy": (["agy", "--version"], "Google Antigravity CLI (real binary at ~/.local/bin/agy)"),
+    "antigravity": ([], "Antigravity desktop shell (/opt/Antigravity/antigravity, not a CLI harness)"),
     "claude": (["claude", "--version"], "Claude Code CLI (optional)"),
     "docker": (["docker", "--version"], "Docker (full-local profile / Pi sandbox)"),
     "tailscale": (["tailscale", "version"], "Tailscale (hybrid-worker HTTPS)"),
     "bwrap": (["bwrap", "--version"], "bubblewrap (Pi sandbox)"),
     "uv": (["uv", "--version"], "uv Python package manager"),
+}
+
+# Prefer real binaries over slow installer shims and desktop shells.
+TOOL_CANDIDATES: dict[str, tuple[str, ...]] = {
+    "agy": (str(Path.home() / ".local" / "bin" / "agy"),),
+    "antigravity": ("/opt/Antigravity/antigravity",),
 }
 PROFILE_CHOICES = ["minimal-vps", "full-local", "hybrid-worker"]
 
@@ -35,6 +43,7 @@ class ToolStatus:
     path: str | None
     version: str | None
     purpose: str
+    note: str | None = None
 
 
 @dataclass(slots=True)
@@ -50,6 +59,7 @@ class SystemReport:
     tools: list[ToolStatus]
     recommended_profile: str
     profile_reason: str
+    freellmapi: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -87,6 +97,16 @@ def _probe_version(command: list[str], timeout: float = 2.0) -> str | None:
     return output[0][:120]
 
 
+def _resolve_tool_path(name: str, which: Callable[[str], str | None]) -> str | None:
+    for candidate in TOOL_CANDIDATES.get(name, ()):
+        candidate_path = Path(candidate).expanduser()
+        if candidate_path.exists():
+            return str(candidate_path)
+    if name == "antigravity":
+        return None
+    return which(TOOL_SPECS[name][0][0])
+
+
 def detect_tools(
     *,
     which: Callable[[str], str | None] = shutil.which,
@@ -96,13 +116,77 @@ def detect_tools(
     result: list[ToolStatus] = []
     for name in names or TOOL_SPECS:
         command, purpose = TOOL_SPECS[name]
-        path = which(command[0])
+        path = _resolve_tool_path(name, which)
         if path is None:
             result.append(ToolStatus(name=name, installed=False, path=None, version=None, purpose=purpose))
             continue
+        if name == "antigravity":
+            version_file = Path("/opt/Antigravity/version")
+            version = f"desktop {version_file.read_text(encoding='utf-8').strip()}" if version_file.exists() else None
+            result.append(ToolStatus(
+                name=name, installed=True, path=path, version=version, purpose=purpose,
+                note="desktop app, not a CLI ACP harness",
+            ))
+            continue
+        if name == "agy":
+            shim = which("agy")
+            if shim and Path(shim).resolve() != Path(path).resolve():
+                # Avoid blocking doctor on the mise installer shim.
+                version = probe([path, "--version"]) if probe is not _probe_version else _probe_version(
+                    [path, "--version"], timeout=4.0
+                )
+                result.append(ToolStatus(
+                    name=name, installed=True, path=path, version=version, purpose=purpose,
+                    note=f"direct binary preferred over shim {shim}",
+                ))
+                continue
         # Avoid blocking doctor on a harness that starts a slow first-run install.
-        version = probe([path, *command[1:]])
+        version = probe([path, *command[1:]]) if command[1:] else None
         result.append(ToolStatus(name=name, installed=True, path=path, version=version, purpose=purpose))
+    return result
+
+
+def probe_freellmapi(
+    base_url: str | None = None,
+    api_key: str | None = None,
+    *,
+    timeout: float = 2.5,
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Probe the local FreeLLMAPI ``/v1/models`` endpoint."""
+    import httpx
+
+    source = os.environ if environ is None else environ
+    url = (base_url or source.get("FREELLMAPI_BASE_URL") or "http://127.0.0.1:3001/v1").rstrip("/")
+    key = api_key if api_key is not None else source.get("FREELLMAPI_API_KEY", "")
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    hint = ""
+    result: dict[str, Any] = {"url": url, "reachable": False, "authenticated": False, "models_count": 0}
+    try:
+        response = httpx.get(f"{url}/models", headers=headers, timeout=timeout)
+        result["reachable"] = True
+        result["status"] = response.status_code
+        if response.status_code == 200:
+            body = response.json()
+            models = body.get("data", body) if isinstance(body, dict) else body
+            ids = [item.get("id") for item in models if isinstance(item, dict) and item.get("id")]
+            result.update(authenticated=True, models_count=len(ids), sample=ids[:5], live=True)
+            if not ids:
+                hint = "FreeLLMAPI is reachable but exposes no models; add provider keys in FreeLLMAPI."
+        elif response.status_code in (401, 403):
+            result["live"] = False
+            hint = "FreeLLMAPI is reachable but rejected the key. Set FREELLMAPI_API_KEY in .env."
+        else:
+            result["live"] = False
+            hint = f"FreeLLMAPI returned HTTP {response.status_code}. Check the container logs."
+    except Exception as exc:  # noqa: BLE001 - doctor must never crash
+        result["live"] = False
+        result["error"] = str(exc)[:160]
+        hint = (
+            "FreeLLMAPI is not reachable. Start it (for example 'docker compose up -d' in the "
+            "FreeLLMAPI checkout) or set FREELLMAPI_BASE_URL to another OpenAI-compatible endpoint."
+        )
+    result["hint"] = hint
     return result
 
 
@@ -119,6 +203,7 @@ def recommend_profile(ram_total_mb: int, tools: list[ToolStatus]) -> tuple[str, 
 
 
 def collect_report() -> SystemReport:
+    load_dotenv()
     ram_total, ram_available = read_meminfo_mb()
     tools = detect_tools()
     profile, reason = recommend_profile(ram_total, tools)
@@ -134,6 +219,7 @@ def collect_report() -> SystemReport:
         tools=tools,
         recommended_profile=profile,
         profile_reason=reason,
+        freellmapi=probe_freellmapi(),
     )
 
 
@@ -151,9 +237,25 @@ def render_report(report: SystemReport) -> str:
     for tool in report.tools:
         if tool.installed:
             version = f" ({tool.version})" if tool.version else " (version probe unavailable)"
-            lines.append(f"  [ok]   {tool.name:<10} {tool.path}{version}")
+            note = f" — {tool.note}" if tool.note else ""
+            lines.append(f"  [ok]   {tool.name:<11} {tool.path}{version}{note}")
         else:
-            lines.append(f"  [miss] {tool.name:<10} — {tool.purpose}")
+            lines.append(f"  [miss] {tool.name:<11} — {tool.purpose}")
+    if report.freellmapi:
+        info = report.freellmapi
+        lines.append("")
+        if info.get("live"):
+            lines.append(
+                f"FreeLLMAPI:  {info['url']} — live ({info.get('models_count', 0)} models)"
+            )
+        elif info.get("reachable"):
+            lines.append(
+                f"FreeLLMAPI:  {info['url']} — reachable, auth failed (HTTP {info.get('status')})"
+            )
+        else:
+            lines.append(f"FreeLLMAPI:  {info['url']} — offline")
+        if info.get("hint"):
+            lines.append(f"  Hint: {info['hint']}")
     lines.extend(
         [
             "",
@@ -203,9 +305,12 @@ def _status(args: argparse.Namespace | None = None) -> int:
     from forgecorp.core.db import Database
     from forgecorp.deploy import running_state
 
-    directory = Path(getattr(args, "dir", ".") if args is not None else ".")
-    data_dir = Path(os.environ.get("FORGECORP_DATA_DIR", str(directory / ".forgecorp")))
-    db_path = Path(os.environ.get("FORGECORP_DB_PATH", str(data_dir / "forgecorp.db")))
+    directory = Path(getattr(args, "dir", ".") if args is not None else ".").resolve()
+    env_data = os.environ.get("FORGECORP_DATA_DIR")
+    data_dir = Path(env_data) if env_data and Path(env_data).is_absolute() else directory / ".forgecorp"
+    default_db = data_dir / "forgecorp.db"
+    env_db = os.environ.get("FORGECORP_DB_PATH")
+    db_path = Path(env_db) if env_db and Path(env_db).is_absolute() else default_db
     server = running_state(directory)
     payload: dict[str, Any] = {"database": str(db_path), "server": server, "tasks": []}
     if db_path.exists():
@@ -243,6 +348,7 @@ def _status(args: argparse.Namespace | None = None) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_dotenv()
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "doctor":
@@ -262,6 +368,7 @@ def main(argv: list[str] | None = None) -> int:
                 tools=tools,
                 recommended_profile=profile,
                 profile_reason=reason,
+                freellmapi=probe_freellmapi(),
             )
         else:
             report = collect_report()

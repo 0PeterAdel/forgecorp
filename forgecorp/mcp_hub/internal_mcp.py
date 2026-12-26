@@ -7,10 +7,16 @@ All tool outputs are redacted and trimmed to 20 KiB.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
+import os
 import sys
+import uuid
 from pathlib import Path
 from typing import Any
+
+from fastapi import APIRouter, FastAPI, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from forgecorp.core.contract import session_read as read_session_page
 from forgecorp.core.db import Database
@@ -90,6 +96,9 @@ TOOL_SPECS: list[dict[str, Any]] = [
 ]
 
 
+SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+
+
 class InternalMCP:
     """Stateless JSON-RPC handler backed by SQLite."""
 
@@ -97,6 +106,10 @@ class InternalMCP:
         self.db = db
         self.ace = ace or ACEMemory(db)
         self.server_info = {"name": "forgecorp-internal", "version": "1.0.0"}
+        self.instructions = (
+            "ForgeCorp internal tools: agent_mail for role messages, file_lease for advisory "
+            "TTL path leases, session_read for paged raw session logs, memory for ACE playbooks."
+        )
 
     def list_tools(self) -> list[dict[str, Any]]:
         return [
@@ -214,9 +227,12 @@ class InternalMCP:
         params = request.get("params") or {}
         try:
             if method == "initialize":
+                requested = str(params.get("protocolVersion") or "")
+                version = requested if requested in SUPPORTED_PROTOCOL_VERSIONS else SUPPORTED_PROTOCOL_VERSIONS[0]
                 result: Any = {
-                    "protocolVersion": "2024-11-05",
+                    "protocolVersion": version,
                     "serverInfo": self.server_info,
+                    "instructions": self.instructions,
                     "capabilities": {"tools": {"listChanged": False}},
                 }
             elif method == "tools/list":
@@ -267,10 +283,142 @@ def run_stdio(db_path: str | Path) -> None:
             sys.stdout.flush()
 
 
+async def _sse_stream(endpoint: str, *, keepalive: float = 15.0):
+    """Legacy HTTP+SSE endpoint event stream (MCP 2024-11-05 compatible)."""
+    yield f"event: endpoint\ndata: {endpoint}\n\n"
+    while True:
+        await asyncio.sleep(keepalive)
+        yield ": ping\n\n"
+
+
+def create_mcp_router(
+    db: Database,
+    *,
+    token: str | None = None,
+    path: str = "/mcp",
+    sse_path: str = "/sse",
+    messages_path: str = "/messages",
+) -> APIRouter:
+    """Streamable HTTP + legacy SSE transport for the internal MCP server.
+
+    - ``POST /mcp`` accepts a JSON-RPC request (or batch). Notifications return 202.
+    - ``GET /mcp`` opens an SSE stream when a client asks for ``text/event-stream``.
+    - ``GET /sse`` + ``POST /messages`` provide the 2024-11-05 HTTP+SSE fallback.
+    - Optional bearer token (``Authorization: Bearer ...`` or ``?token=``).
+    """
+    server = InternalMCP(db)
+    expected_token = token if token is not None else os.environ.get("FORGECORP_MCP_TOKEN", "")
+    router = APIRouter()
+
+    def _authorized(request: Request) -> bool:
+        if not expected_token:
+            return True
+        header = request.headers.get("authorization", "")
+        if header.lower().startswith("bearer ") and header[7:].strip() == expected_token:
+            return True
+        return request.query_params.get("token") == expected_token
+
+    def _unauthorized() -> JSONResponse:
+        return JSONResponse(
+            {"jsonrpc": "2.0", "id": None, "error": {"code": -32001, "message": "Unauthorized"}},
+            status_code=401,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    def _handle_payload(payload: Any) -> Any:
+        if isinstance(payload, list):
+            responses = [server.handle_jsonrpc(item) for item in payload if isinstance(item, dict)]
+            return [item for item in responses if item is not None]
+        if not isinstance(payload, dict):
+            return {
+                "jsonrpc": "2.0", "id": None,
+                "error": {"code": -32600, "message": "Invalid Request"},
+            }
+        return server.handle_jsonrpc(payload)
+
+    async def _respond(request: Request) -> Response:
+        if not _authorized(request):
+            return _unauthorized()
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001 - malformed JSON body
+            return JSONResponse(
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
+                status_code=400,
+            )
+        result = _handle_payload(payload)
+        if result is None:
+            return Response(status_code=202)
+        if result == []:
+            return Response(status_code=202)
+        accept = request.headers.get("accept", "")
+        if "text/event-stream" in accept and "application/json" not in accept:
+            body = json.dumps(result, ensure_ascii=False)
+            return StreamingResponse(
+                iter([f"event: message\ndata: {body}\n\n"]),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "Mcp-Session-Id": uuid.uuid4().hex},
+            )
+        return JSONResponse(result, headers={"Mcp-Session-Id": uuid.uuid4().hex})
+
+    @router.post(path)
+    async def mcp_post(request: Request) -> Response:
+        return await _respond(request)
+
+    @router.get(path)
+    async def mcp_get(request: Request) -> Response:
+        if not _authorized(request):
+            return _unauthorized()
+        return StreamingResponse(
+            _sse_stream(path),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @router.get(sse_path)
+    async def sse_get(request: Request) -> Response:
+        if not _authorized(request):
+            return _unauthorized()
+        session_id = uuid.uuid4().hex
+        return StreamingResponse(
+            _sse_stream(f"{messages_path}?session_id={session_id}"),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @router.post(messages_path)
+    async def messages_post(request: Request) -> Response:
+        return await _respond(request)
+
+    return router
+
+
+def create_mcp_http_app(db_path: str | Path | None = None, *, token: str | None = None) -> FastAPI:
+    resolved = db_path or os.environ.get("FORGECORP_DB_PATH", ".forgecorp/forgecorp.db")
+    app = FastAPI(title="ForgeCorp Internal MCP", version="1.0.0")
+    app.include_router(create_mcp_router(Database(resolved), token=token))
+    app.state.mcp = InternalMCP(Database(resolved))
+
+    @app.get("/health")
+    async def health() -> dict[str, Any]:
+        return {"status": "ok", "service": "forgecorp-internal-mcp"}
+
+    return app
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="forgecorp-internal-mcp")
     parser.add_argument("--db", default=".forgecorp/forgecorp.db")
+    parser.add_argument("--http", action="store_true", help="Serve Streamable HTTP/SSE instead of stdio")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--token", default=os.environ.get("FORGECORP_MCP_TOKEN", ""))
     args = parser.parse_args(argv)
+    if args.http:
+        import uvicorn
+
+        uvicorn.run(create_mcp_http_app(args.db, token=args.token), host=args.host, port=args.port, log_level="info")
+        return 0
     run_stdio(args.db)
     return 0
 

@@ -1,6 +1,10 @@
 # ForgeCorp role personas, directed communication, and capability ladder.
 # Preferred harness/model is a preference only. The router moves down the
 # same capability tier first and only then escalates to another harness.
+#
+# FreeLLMAPI model ids below are real ids from the local /v1/models catalog
+# (378 models on the reference machine). The router also discovers models
+# dynamically and maps retired/unknown ids to the nearest live alias.
 
 version: 1
 
@@ -24,10 +28,11 @@ roles:
     preferred_tier: 1-expert
     allowed_harnesses: [opencode, codex, agy, claude]
     ladder:
-      - { tier: 1-expert, harness: opencode, model: freellmapi/expert-reasoner, provider: freellmapi }
+      - { tier: 1-expert, harness: opencode, model: "freellmapi/auto:coding-tested", provider: freellmapi }
+      - { tier: 1-expert, harness: opencode, model: "freellmapi/claude-sonnet-4-5", provider: freellmapi }
       - { tier: 1-expert, harness: codex, model: gpt-5-codex, provider: codex }
       - { tier: 1-expert, harness: agy, model: gemini-2.5-pro, provider: agy }
-      - { tier: strong, harness: opencode, model: freellmapi/strong-coder, provider: freellmapi }
+      - { tier: strong, harness: opencode, model: "freellmapi/auto:coding-fast", provider: freellmapi }
     can_message: [backend, frontend, analyst, qa, human]
     can_review: [backend, frontend, analyst, qa]
 
@@ -38,10 +43,11 @@ roles:
     preferred_tier: strong
     allowed_harnesses: [opencode, codex, agy, claude, pi]
     ladder:
-      - { tier: strong, harness: opencode, model: freellmapi/strong-coder, provider: freellmapi }
+      - { tier: strong, harness: opencode, model: "freellmapi/auto:coding-tested", provider: freellmapi }
+      - { tier: strong, harness: opencode, model: "freellmapi/claude-sonnet-4-5", provider: freellmapi }
       - { tier: strong, harness: codex, model: gpt-5-codex, provider: codex }
       - { tier: strong, harness: agy, model: gemini-2.5-pro, provider: agy }
-      - { tier: standard, harness: opencode, model: freellmapi/standard-coder, provider: freellmapi }
+      - { tier: standard, harness: opencode, model: "freellmapi/auto:coding-fast", provider: freellmapi }
     can_message: [cto, frontend, analyst, qa, human]
     can_review: [frontend, qa]
 
@@ -52,10 +58,11 @@ roles:
     preferred_tier: strong
     allowed_harnesses: [opencode, codex, agy, claude, pi]
     ladder:
-      - { tier: strong, harness: opencode, model: freellmapi/strong-coder, provider: freellmapi }
+      - { tier: strong, harness: opencode, model: "freellmapi/auto:coding-tested", provider: freellmapi }
+      - { tier: strong, harness: opencode, model: "freellmapi/claude-sonnet-4-5", provider: freellmapi }
       - { tier: strong, harness: codex, model: gpt-5-codex, provider: codex }
       - { tier: strong, harness: agy, model: gemini-2.5-pro, provider: agy }
-      - { tier: standard, harness: opencode, model: freellmapi/standard-coder, provider: freellmapi }
+      - { tier: standard, harness: opencode, model: "freellmapi/auto:coding-fast", provider: freellmapi }
     can_message: [cto, backend, analyst, qa, human]
     can_review: [backend, qa]
 
@@ -66,10 +73,10 @@ roles:
     preferred_tier: strong
     allowed_harnesses: [opencode, codex, agy, claude]
     ladder:
-      - { tier: strong, harness: opencode, model: freellmapi/strong-reasoner, provider: freellmapi }
+      - { tier: strong, harness: opencode, model: "freellmapi/auto:coding-tested", provider: freellmapi }
       - { tier: strong, harness: agy, model: gemini-2.5-pro, provider: agy }
       - { tier: strong, harness: codex, model: gpt-5-codex, provider: codex }
-      - { tier: standard, harness: opencode, model: freellmapi/standard-reasoner, provider: freellmapi }
+      - { tier: standard, harness: opencode, model: "freellmapi/auto:coding-fast", provider: freellmapi }
     can_message: [cto, backend, frontend, qa, human]
     can_review: [backend, frontend]
 
@@ -80,10 +87,11 @@ roles:
     preferred_tier: strong
     allowed_harnesses: [opencode, codex, agy, claude, pi]
     ladder:
-      - { tier: strong, harness: opencode, model: freellmapi/strong-coder, provider: freellmapi }
+      - { tier: strong, harness: opencode, model: "freellmapi/auto:coding-tested", provider: freellmapi }
+      - { tier: strong, harness: opencode, model: "freellmapi/claude-sonnet-4-5", provider: freellmapi }
       - { tier: strong, harness: codex, model: gpt-5-codex, provider: codex }
       - { tier: strong, harness: agy, model: gemini-2.5-pro, provider: agy }
-      - { tier: standard, harness: opencode, model: freellmapi/standard-coder, provider: freellmapi }
+      - { tier: standard, harness: opencode, model: "freellmapi/auto:coding-fast", provider: freellmapi }
     can_message: [cto, backend, frontend, analyst, human]
     can_review: [backend, frontend, analyst]
 

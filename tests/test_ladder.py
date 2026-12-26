@@ -55,8 +55,8 @@ def make_router(db: Database, transport: FakeTransport, now: datetime) -> Capabi
 
 async def test_429_fails_over_to_next_same_tier_model_immediately(db: Database) -> None:
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    first = "freellmapi:opencode:freellmapi/strong-coder"
-    second = "codex:codex:gpt-5-codex"
+    first = "freellmapi:opencode:freellmapi/auto:coding-tested"
+    second = "freellmapi:opencode:freellmapi/claude-sonnet-4-5"
     transport = FakeTransport({first: [rate_limited()], second: [ok("fixed by fallback")]})
     router = make_router(db, transport, now)
 
@@ -112,13 +112,13 @@ async def test_quota_wall_skips_all_cooled_channels_then_exhausts(db: Database) 
     router._now = lambda: later
     transport.scripts = {}
     result = await router.complete("backend", [{"role": "user", "content": "after"}])
-    assert result.entry.channel_key == "freellmapi:opencode:freellmapi/strong-coder"
+    assert result.entry.channel_key == "freellmapi:opencode:freellmapi/auto:coding-tested"
 
 
 async def test_sticky_channel_affinity_and_three_error_switch(db: Database) -> None:
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    first = "freellmapi:opencode:freellmapi/strong-coder"
-    second = "codex:codex:gpt-5-codex"
+    first = "freellmapi:opencode:freellmapi/auto:coding-tested"
+    second = "freellmapi:opencode:freellmapi/claude-sonnet-4-5"
     transport = FakeTransport({first: [ok("one")]})
     router = make_router(db, transport, now)
 
@@ -149,7 +149,7 @@ async def test_sticky_channel_affinity_and_three_error_switch(db: Database) -> N
 
 async def test_retry_after_never_shortens_existing_cooldown(db: Database) -> None:
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    first = "freellmapi:opencode:freellmapi/strong-coder"
+    first = "freellmapi:opencode:freellmapi/auto:coding-tested"
     router = make_router(db, FakeTransport({}), now)
 
     db.set_cooldown(first, cooldown_until=now + timedelta(seconds=300), retry_after_seconds=300, reason="429")
@@ -184,14 +184,15 @@ async def test_free_llmapi_transport_injects_real_key_and_normalizes_model() -> 
         router = CapabilityRouter(db, transport=transport)
         result = await router.complete("backend", [{"role": "user", "content": "ping"}])
         assert result.content == "hello"
-        assert len(seen) == 1
-        request = seen[0]
+        posts = [item for item in seen if item.method == "POST"]
+        assert len(posts) == 1
+        request = posts[0]
         assert str(request.url) == "http://localhost:3001/v1/chat/completions"
         assert request.headers["Authorization"] == "Bearer real-freellmapi-key-123456"
         import json
 
         payload = json.loads(request.content)
-        assert payload["model"] == "strong-coder"  # provider prefix stripped for FreeLLMAPI
+        assert payload["model"] == "auto:coding-tested"  # provider prefix stripped for FreeLLMAPI
     finally:
         await client.aclose()
         Path("/tmp/forgecorp-test-transport.db").unlink(missing_ok=True)

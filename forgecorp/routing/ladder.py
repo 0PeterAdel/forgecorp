@@ -25,7 +25,36 @@ import httpx
 import yaml
 
 from forgecorp.core.db import Database, iso, utcnow
+from forgecorp.routing.schema_norm import normalize_tools, truncate_tool_output
 from forgecorp.routing.secret_proxy import SecretProxy, SecretVault
+
+# Preferred live fallbacks when a configured model id is missing from /v1/models.
+MODEL_FALLBACK_ORDER: tuple[str, ...] = (
+    "auto:coding-tested",
+    "auto:coding-fast",
+    "auto:coding",
+    "auto",
+    "claude-sonnet-4-5",
+    "fusion",
+)
+LEGACY_MODEL_ALIASES: dict[str, str] = {
+    "expert-reasoner": "claude-sonnet-4-5",
+    "strong-coder": "auto:coding-tested",
+    "strong-reasoner": "auto:coding-tested",
+    "standard-coder": "auto:coding-fast",
+    "standard-reasoner": "auto:coding-fast",
+}
+
+
+def header_value(headers: dict[str, str] | None, name: str) -> str | None:
+    """Case-insensitive header lookup (authoritative for Retry-After)."""
+    if not headers:
+        return None
+    target = name.lower()
+    for key, value in headers.items():
+        if str(key).lower() == target:
+            return value
+    return None
 
 
 class ConfigNotFoundError(RuntimeError):
@@ -221,6 +250,9 @@ class FreeLLMAPITransport:
         self.base_url = (base_url or os.environ.get("FREELLMAPI_BASE_URL", "http://127.0.0.1:3001/v1")).rstrip("/")
         self.timeout = timeout
         self._client = client
+        self.models: list[str] = []
+        self._models_loaded = False
+        self.last_discovery: dict[str, Any] = {}
 
     def _url_for(self, entry: LadderEntry) -> str:
         if entry.provider == "freellmapi":
@@ -238,16 +270,92 @@ class FreeLLMAPITransport:
         prefix = f"{entry.provider}/"
         return entry.model[len(prefix):] if entry.model.startswith(prefix) else entry.model
 
+    async def discover_models(self, *, refresh: bool = False) -> list[str]:
+        """Read live model ids from FreeLLMAPI ``/v1/models`` (cached)."""
+        if self._models_loaded and not refresh:
+            return self.models
+        headers = self.secret_proxy.authorize("freellmapi", {})
+        client = self._client
+        owned = client is None
+        if client is None:
+            client = httpx.AsyncClient(timeout=min(self.timeout, 10.0))
+        try:
+            response = await client.get(f"{self.base_url}/models", headers=headers)
+            self.last_discovery = {"status": response.status_code, "url": f"{self.base_url}/models"}
+            if response.status_code == 200:
+                body = response.json()
+                items = body.get("data", body) if isinstance(body, dict) else body
+                ids = [
+                    str(item.get("id"))
+                    for item in items
+                    if isinstance(item, dict) and item.get("id")
+                ]
+                if ids:
+                    self.models = ids
+                    self._models_loaded = True
+                    self.last_discovery["models_count"] = len(ids)
+            else:
+                self.last_discovery["error"] = f"http_{response.status_code}"
+                self.last_discovery["hint"] = (
+                    "FreeLLMAPI rejected the request; set FREELLMAPI_API_KEY in .env."
+                    if response.status_code in (401, 403)
+                    else "FreeLLMAPI returned an error; check its container logs."
+                )
+        except Exception as exc:  # noqa: BLE001 - offline/connection failure is non-fatal
+            self.last_discovery = {
+                "status": None,
+                "url": f"{self.base_url}/models",
+                "error": str(exc)[:160],
+                "hint": "FreeLLMAPI is offline. Start it (docker compose up -d) or set FREELLMAPI_BASE_URL.",
+            }
+        finally:
+            if owned:
+                await client.aclose()
+        return self.models
+
+    async def resolve_model(self, raw_model: str) -> str:
+        """Map configured/legacy model ids to a model that exists on the server."""
+        if not self._models_loaded:
+            await self.discover_models()
+        if not self.models:
+            return LEGACY_MODEL_ALIASES.get(raw_model, raw_model)
+        if raw_model in self.models:
+            return raw_model
+        alias = LEGACY_MODEL_ALIASES.get(raw_model)
+        if alias and alias in self.models:
+            return alias
+        for candidate in MODEL_FALLBACK_ORDER:
+            if candidate in self.models:
+                return candidate
+        return self.models[0]
+
+    async def health(self) -> dict[str, Any]:
+        await self.discover_models(refresh=True)
+        return {
+            "base_url": self.base_url,
+            "live": bool(self.models),
+            "models_count": len(self.models),
+            "sample": self.models[:5],
+            **self.last_discovery,
+        }
+
     async def send(self, entry: LadderEntry, request: dict[str, Any]) -> TransportResponse:
         headers = self.secret_proxy.authorize(entry.provider, {"Content-Type": "application/json"})
+        model = self._model_for(entry)
+        if entry.provider == "freellmapi":
+            model = await self.resolve_model(model)
         payload: dict[str, Any] = {
-            "model": self._model_for(entry),
+            "model": model,
             "messages": request.get("messages", []),
         }
         if request.get("tools"):
-            payload["tools"] = request["tools"]
-        if request.get("temper"):
-            payload["temperature"] = request["temper"]
+            payload["tools"] = normalize_tools(request["tools"])
+        if request.get("temperature") is not None:
+            payload["temperature"] = request["temperature"]
+        if request.get("max_tokens") is not None:
+            payload["max_tokens"] = request["max_tokens"]
+        if request.get("response_format") is not None:
+            payload["response_format"] = request["response_format"]
 
         try:
             url = self._url_for(entry)
@@ -260,7 +368,11 @@ class FreeLLMAPITransport:
                 body = response.json()
             except ValueError:
                 body = response.text
-            return TransportResponse(status_code=response.status_code, headers=dict(response.headers), body=body)
+            return TransportResponse(
+                status_code=response.status_code,
+                headers={str(k).lower(): v for k, v in response.headers.items()},
+                body=body,
+            )
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             response = await client.post(url, json=payload, headers=headers)
@@ -268,7 +380,11 @@ class FreeLLMAPITransport:
                 body = response.json()
             except ValueError:
                 body = response.text
-            return TransportResponse(status_code=response.status_code, headers=dict(response.headers), body=body)
+            return TransportResponse(
+                status_code=response.status_code,
+                headers={str(k).lower(): v for k, v in response.headers.items()},
+                body=body,
+            )
 
 
 def extract_content(body: Any) -> str:
@@ -365,6 +481,19 @@ class CapabilityRouter:
             return self.transport(entry, request)
         return self.transport.send(entry, request)  # type: ignore[union-attr]
 
+    async def available_models(self, *, refresh: bool = False) -> list[str]:
+        """Return live model ids when the transport supports discovery."""
+        discover = getattr(self.transport, "discover_models", None)
+        if discover is None:
+            return []
+        return await discover(refresh=refresh)
+
+    async def provider_health(self) -> dict[str, Any]:
+        health = getattr(self.transport, "health", None)
+        if health is None:
+            return {"live": None, "provider": "custom_transport"}
+        return await health()
+
     # ------------------------------------------------------------- complete
     async def complete(
         self,
@@ -381,9 +510,18 @@ class CapabilityRouter:
 
         sticky_before = self._sticky.get(role_name)
         attempts: list[Attempt] = []
-        request: dict[str, Any] = {"messages": messages, "role": role_name}
+        prepared_messages: list[dict[str, Any]] = []
+        for message in messages:
+            item = dict(message)
+            if isinstance(item.get("content"), str) and message.get("role") in {"tool", "function"}:
+                item["content"] = truncate_tool_output(item["content"])
+            prepared_messages.append(item)
+        request: dict[str, Any] = {"messages": prepared_messages, "role": role_name}
         if tools:
-            request["tools"] = tools
+            request["tools"] = normalize_tools(tools)
+        for key in ("temperature", "max_tokens", "response_format"):
+            if extra.get(key) is not None:
+                request[key] = extra[key]
         if "temper" in extra:
             request["temper"] = extra["temper"]
 
@@ -421,9 +559,7 @@ class CapabilityRouter:
                 )
 
             if is_quota_response(response):
-                retry_after = parse_retry_after(
-                    response.headers.get("retry-after") or response.headers.get("Retry-After"), current
-                )
+                retry_after = parse_retry_after(header_value(response.headers, "retry-after"), current)
                 seconds = retry_after if retry_after is not None else self.default_cooldown_seconds
                 until = current + timedelta(seconds=seconds)
                 self.db.set_cooldown(

@@ -60,6 +60,7 @@ class HarnessSpec:
     prompt_timeout: float = 900.0
     request_timeout: float = 60.0
     extra_args: list[str] = field(default_factory=list)
+    protocol: str = "acp"  # "acp" | "codex-exec"
 
 
 @dataclass(slots=True)
@@ -88,19 +89,56 @@ def write_agy_permission_config(workspace: Path, allow: list[str]) -> Path:
     return target
 
 
+def resolve_cli_binary(name: str, candidates: tuple[str, ...] = ()) -> str | None:
+    """Resolve a real binary, preferring explicit paths over installer shims."""
+    for candidate in candidates:
+        path = Path(candidate).expanduser()
+        if path.exists() and os.access(path, os.X_OK):
+            return str(path)
+    return shutil.which(name)
+
+
+def _command_protocol(command: list[str]) -> str:
+    tokens = [Path(part).name for part in command[:3]]
+    if "codex" in tokens and "exec" in tokens:
+        return "codex-exec"
+    if command[:1] == ["codex"] and len(command) > 1 and command[1] == "acp":
+        return "acp"
+    return "acp"
+
+
 def default_harness_specs() -> dict[str, HarnessSpec]:
-    """Official harness launch commands (overridable with FORGECORP_*_ACP_CMD)."""
+    """Official harness launch commands (overridable with FORGECORP_*_ACP_CMD).
+
+    Verified against the local binaries:
+    - ``opencode acp`` is a real ACP JSON-RPC server.
+    - ``codex-acp`` is not installed on this host, so Codex falls back to the
+      real ``codex exec --json`` / ``codex exec resume --json`` interface.
+    - ``agy`` is resolved to ``~/.local/bin/agy`` (v1.6.4, has ``acp``) before
+      the mise installer shim.
+    """
     def override(name: str, default: list[str]) -> list[str]:
         value = os.environ.get(f"FORGECORP_{name.upper()}_ACP_CMD")
         return value.split() if value else default
 
-    codex_cmd = ["codex-acp"] if shutil.which("codex-acp") else ["codex", "acp"]
+    codex_acp = shutil.which("codex-acp")
+    codex_cmd = [codex_acp] if codex_acp else ["codex", "exec"]
+    agy_bin = resolve_cli_binary("agy", (str(Path.home() / ".local" / "bin" / "agy"),))
+    agy_cmd = [agy_bin or "agy", "acp"]
+    opencode_cmd = override("opencode", ["opencode", "acp"])
+    resolved_codex = override("codex", codex_cmd)
+    resolved_agy = override("agy", agy_cmd)
     return {
-        "opencode": HarnessSpec(name="opencode", command=override("opencode", ["opencode", "acp"])),
-        "codex": HarnessSpec(name="codex", command=override("codex", codex_cmd)),
+        "opencode": HarnessSpec(
+            name="opencode", command=opencode_cmd, protocol=_command_protocol(opencode_cmd)
+        ),
+        "codex": HarnessSpec(
+            name="codex", command=resolved_codex, protocol=_command_protocol(resolved_codex)
+        ),
         "agy": HarnessSpec(
             name="agy",
-            command=override("agy", ["agy", "acp"]),
+            command=resolved_agy,
+            protocol=_command_protocol(resolved_agy),
             permissions_allow=["read_file", "write_file", "run_command"],
         ),
         "claude": HarnessSpec(name="claude", command=override("claude", ["claude-agent-acp"])),
@@ -201,10 +239,16 @@ class ACPSession:
             if method is not None and "id" in message:
                 await self._handle_agent_request(message)
                 continue
-        # Fail any outstanding requests when the process exits.
+        # Collect any final stderr line, then fail outstanding requests with diagnostics.
+        await asyncio.sleep(0.02)
+        stderr_tail = "\n".join(self.stderr_lines[-8:])
+        code = self.process.returncode if self.process else None
+        detail = f"harness {self.spec.name} closed stdout (exit {code})"
+        if stderr_tail:
+            detail += f": {redact_secrets(stderr_tail)[-400:]}"
         for future in self._pending.values():
             if not future.done():
-                future.set_exception(ACPError(f"harness {self.spec.name} closed stdout"))
+                future.set_exception(ACPError(detail))
         self._pending.clear()
 
     async def _handle_agent_request(self, message: dict[str, Any]) -> None:
@@ -316,6 +360,19 @@ class ACPSession:
                 return True
         return False
 
+    async def cancel(self) -> None:
+        """Ask the agent to cancel the active turn (ACP session/cancel notification)."""
+        if not self.process or not self.session_id:
+            return
+        try:
+            self._write({
+                "jsonrpc": "2.0",
+                "method": "session/cancel",
+                "params": {"sessionId": self.session_id},
+            })
+        except ACPError:
+            pass
+
     async def prompt(self, text: str, *, timeout: float | None = None) -> PromptOutcome:
         if not self.session_id:
             await self.new_session()
@@ -328,13 +385,21 @@ class ACPSession:
                 {"sessionId": self.session_id, "prompt": [{"type": "text", "text": text}]},
                 timeout=timeout if timeout is not None else self.spec.prompt_timeout,
             )
+        except asyncio.TimeoutError:
+            await self.cancel()
+            raise
         except ACPError as exc:
             message = str(exc)
             # Re-read stderr after a failure for agy-style soft denials.
             await self._settle_stderr()
-            if any(marker in message.lower() for marker in QUOTA_MARKERS):
-                raise HarnessQuotaExhausted(self.spec.name, redact_secrets(message)) from exc
-            raise
+            combined = message
+            if self.stderr_lines:
+                combined += "\n" + "\n".join(self.stderr_lines[-8:])
+            if any(marker in combined.lower() for marker in QUOTA_MARKERS):
+                raise HarnessQuotaExhausted(self.spec.name, redact_secrets(combined)) from exc
+            if any(marker in combined.lower() for marker in DENIAL_MARKERS):
+                raise HarnessSoftDenied(self.spec.name, redact_secrets(combined)[-300:]) from exc
+            raise ACPError(redact_secrets(combined)) from exc
 
         await self._settle_stderr()
         stderr_text = "\n".join(self.stderr_lines)
@@ -399,6 +464,171 @@ class ACPSession:
         self.process = None
 
 
+class CodexExecSession:
+    """Codex CLI session backed by the verified ``codex exec --json`` interface.
+
+    Used when ``codex-acp`` is not installed. The first turn runs
+    ``codex exec --json -`` (prompt on stdin, stdin closed); later turns resume
+    the captured thread id with ``codex exec resume <id> --json -``.
+    """
+
+    def __init__(
+        self,
+        spec: HarnessSpec,
+        cwd: str | Path,
+        *,
+        env: dict[str, str] | None = None,
+        on_update: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        self.spec = spec
+        self.cwd = Path(cwd)
+        self.agent_env = build_agent_env(spec.name, env if env is not None else os.environ)
+        self.agent_env.update(spec.env)
+        self.on_update = on_update
+        self.session_id: str | None = None
+        self.thread_id: str | None = None
+        self.updates: list[dict[str, Any]] = []
+        self.tool_events: list[dict[str, Any]] = []
+        self.permission_decisions: list[dict[str, Any]] = []
+        self.stderr_lines: list[str] = []
+        self._rate_limits: dict[str, Any] | None = None
+
+    @staticmethod
+    def rate_limit_exhausted(info: dict[str, Any] | None) -> bool:
+        return ACPSession.rate_limit_exhausted(info)
+
+    async def start(self) -> dict[str, Any]:
+        return {"agentInfo": {"name": "codex-exec"}, "protocol": "codex-exec"}
+
+    async def new_session(self) -> str:
+        # The thread id is assigned by codex on the first prompt.
+        self.session_id = self.thread_id or ""
+        return self.session_id
+
+    async def read_rate_limits(self) -> dict[str, Any] | None:
+        return None
+
+    async def cancel(self) -> None:
+        return None
+
+    def _argv(self) -> list[str]:
+        command = list(self.spec.command)
+        if not command:
+            raise ACPError(f"harness {self.spec.name} has an empty command")
+        is_codex_binary = Path(command[0]).name == "codex"
+        if is_codex_binary:
+            # Normalize to an exec command for the real Codex CLI.
+            head = command[:2] if len(command) >= 2 and command[1] == "exec" else [command[0], "exec"]
+        else:
+            # Custom runner commands (tests/proxies) are executed verbatim.
+            head = command
+        common = [
+            "--json",
+            "--skip-git-repo-check",
+            "--sandbox",
+            os.environ.get("FORGECORP_CODEX_SANDBOX", "workspace-write"),
+            "-C",
+            str(self.cwd),
+        ]
+        if self.thread_id:
+            # codex exec [OPTIONS] resume <SESSION_ID> [PROMPT]
+            return [*head, *common, "resume", self.thread_id, "-"]
+        return [*head, *common, "-"]
+
+    async def prompt(self, text: str, *, timeout: float | None = None) -> PromptOutcome:
+        self.updates.clear()
+        self.tool_events.clear()
+        self.stderr_lines.clear()
+        argv = self._argv()
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *argv,
+                cwd=str(self.cwd),
+                env=self.agent_env,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except OSError as exc:
+            raise ACPError(f"harness {self.spec.name} could not start {argv[0]}: {exc}") from exc
+        wait = timeout if timeout is not None else self.spec.prompt_timeout
+        try:
+            stdout, stderr = await asyncio.wait_for(process.communicate(text.encode("utf-8")), timeout=wait)
+        except asyncio.TimeoutError as exc:
+            process.kill()
+            await process.wait()
+            raise ACPError(f"harness {self.spec.name} timed out on codex exec after {wait}s") from exc
+        stderr_text = stderr.decode("utf-8", errors="replace").strip()
+        self.stderr_lines = [line for line in stderr_text.splitlines() if line.strip()]
+        text_chunks: list[str] = []
+        errors: list[str] = []
+        final_reason = "end_turn"
+        for line in stdout.decode("utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            self.updates.append(event)
+            if self.on_update:
+                self.on_update({"update": event})
+            kind = event.get("type")
+            if kind == "thread.started":
+                self.thread_id = str(event.get("thread_id") or "") or self.thread_id
+                self.session_id = self.thread_id
+            elif kind == "item.completed":
+                item = event.get("item") or {}
+                item_type = str(item.get("type") or "")
+                if item_type == "agent_message":
+                    chunk = str(item.get("text") or "")
+                    if chunk:
+                        text_chunks.append(chunk)
+                else:
+                    self.tool_events.append(item)
+            elif kind in {"turn.failed", "error"}:
+                message = event.get("message") or (event.get("error") or {}).get("message") or json.dumps(event)
+                errors.append(str(message))
+                final_reason = "error"
+        message_text = "\n".join(text_chunks)
+        combined = " ".join([message_text, stderr_text, *errors]).lower()
+        if process.returncode not in (0, None) and not message_text:
+            final_reason = "error"
+        if any(marker in combined for marker in QUOTA_MARKERS) and (errors or process.returncode not in (0, None)):
+            raise HarnessQuotaExhausted(self.spec.name, redact_secrets(" ".join(errors) or stderr_text or "quota"))
+        if final_reason == "error" or process.returncode not in (0, None):
+            detail = " ".join(errors) or message_text or stderr_text or f"exit {process.returncode}"
+            if any(marker in detail.lower() for marker in DENIAL_MARKERS):
+                raise HarnessSoftDenied(self.spec.name, redact_secrets(detail)[-300:])
+            raise ACPError(f"harness {self.spec.name} exec failed: {redact_secrets(detail)[:300]}")
+        return PromptOutcome(
+            stop_reason=final_reason,
+            text=message_text,
+            tool_events=list(self.tool_events),
+            stderr=stderr_text,
+            rate_limits=None,
+            permission_decisions=[],
+        )
+
+    async def close(self) -> None:
+        return None
+
+
+def open_harness_session(
+    spec: HarnessSpec,
+    cwd: str | Path,
+    *,
+    env: dict[str, str] | None = None,
+    on_update: Callable[[dict[str, Any]], None] | None = None,
+) -> ACPSession | CodexExecSession:
+    """Create the right session transport for a harness specification."""
+    protocol = spec.protocol or _command_protocol(spec.command)
+    if protocol == "codex-exec":
+        return CodexExecSession(spec, cwd, env=env, on_update=on_update)
+    return ACPSession(spec, cwd, env=env, on_update=on_update)
+
+
 async def run_prompt_once(
     spec: HarnessSpec,
     cwd: str | Path,
@@ -407,8 +637,8 @@ async def run_prompt_once(
     env: dict[str, str] | None = None,
     check_rate_limits: bool = True,
 ) -> PromptOutcome:
-    """Run one fresh ACP session and close it (no session reuse)."""
-    session = ACPSession(spec, cwd, env=env)
+    """Run one fresh session and close it (no session reuse)."""
+    session = open_harness_session(spec, cwd, env=env)
     await session.start()
     try:
         await session.new_session()
