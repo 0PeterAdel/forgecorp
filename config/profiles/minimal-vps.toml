@@ -1,0 +1,16 @@
+# Profile A — minimal-vps
+# Native single-process core: Python + FastAPI + SQLite WAL.
+# No PostgreSQL, no Redis, no Matrix, no mandatory Docker.
+name = "minimal-vps"
+description = "Native single-process FastAPI + SQLite WAL core for 4 GB RAM VPS hosts"
+deploy = "systemd"
+ram_budget_mb = 1800
+services = ["core"]
+udp_ports = []
+api_host = "127.0.0.1"
+api_port = 8787
+
+[env]
+FORGECORP_PROFILE = "minimal-vps"
+FORGECORP_API_HOST = "127.0.0.1"
+FORGECORP_API_PORT = "8787"

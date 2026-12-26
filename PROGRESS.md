@@ -52,12 +52,12 @@ Branch: `feat/forgecorp-v1` (no remote configured; PR not possible locally)
 - [x] `interfaces/meeting_compiler.py` — bilingual transcript → dependency-linked contracts
 - [x] `interfaces/telegram_bot.py` + ntfy alerts (dry-run offline harness)
 - [x] Exit Gate: bilingual meeting-to-tasks + approval card + execution start (16 + bilingual API test passed)
-- [x] Commit `feat(m4): add bilingual meeting compiler, voice room, telegram bot, and pwa api`
+- [x] Commit `feat(m4): add bilingual meeting compiler, voice room, telegram bot, and pwa api` (2bab2e7)
 
 ## Milestone M5 — Deployment Profiles & v1.0 Packaging
 
-- [ ] `forgecorp init` / `forgecorp up` for `minimal-vps`, `full-local`, `hybrid-worker`
-- [ ] `config/profiles/*` + memory benchmark script
-- [ ] `README.md` quickstart + license + env docs
-- [ ] Exit Gate: init + up smoke test < 1.8 GB RAM, full pytest green, no secrets/hardcoded paths
-- [ ] Commit `feat(m5): ...`
+- [x] `forgecorp init` / `forgecorp up` for `minimal-vps`, `full-local`, `hybrid-worker`
+- [x] `config/profiles/*` + memory benchmark script
+- [x] `README.md` quickstart + license + env docs
+- [x] Exit Gate: full pytest suite 103 passed; init + up smoke test RSS 56.4 MB idle / 58.6 MB active < 1.8 GB; no hardcoded secrets/user paths
+- [x] Commit `feat(m5): add deployment profiles, workspace cli, a2a bridge, and packaging`

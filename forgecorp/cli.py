@@ -25,6 +25,7 @@ TOOL_SPECS: dict[str, tuple[list[str], str]] = {
     "bwrap": (["bwrap", "--version"], "bubblewrap (Pi sandbox)"),
     "uv": (["uv", "--version"], "uv Python package manager"),
 }
+PROFILE_CHOICES = ["minimal-vps", "full-local", "hybrid-worker"]
 
 
 @dataclass(slots=True)
@@ -172,30 +173,72 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--json", action="store_true", help="Print the report as JSON")
     doctor.add_argument("--no-probe", action="store_true", help="Only check tool paths, do not run --version")
 
-    sub.add_parser("status", help="Show board status from the local database")
-    sub.add_parser("init", help="Initialize a ForgeCorp workspace")
-    sub.add_parser("up", help="Start the ForgeCorp core service")
-    sub.add_parser("meet", help="Open the voice meeting room")
+    status = sub.add_parser("status", help="Show board status and running server state")
+    status.add_argument("--dir", default=".", help="Workspace directory")
+    status.add_argument("--json", action="store_true", help="Print status as JSON")
+
+    init = sub.add_parser("init", help="Initialize a ForgeCorp workspace")
+    init.add_argument("--profile", choices=PROFILE_CHOICES, default=None)
+    init.add_argument("--dir", default=".")
+    init.add_argument("--non-interactive", action="store_true")
+
+    up = sub.add_parser("up", help="Start the ForgeCorp core service")
+    up.add_argument("--profile", choices=PROFILE_CHOICES, default=None)
+    up.add_argument("--dir", default=".")
+    up.add_argument("--host", default=None)
+    up.add_argument("--port", type=int, default=None)
+    up.add_argument("--detach", action="store_true", help="Run in the background and wait for health")
+    up.add_argument("--dry-run", action="store_true", help="Print the launch command without starting")
+
+    down = sub.add_parser("down", help="Stop a detached ForgeCorp core service")
+    down.add_argument("--dir", default=".")
+
+    meet = sub.add_parser("meet", help="Show the Live Voice Meet room URL")
+    meet.add_argument("--dir", default=".")
+    meet.add_argument("--json", action="store_true")
     return parser
 
 
-def _status() -> int:
+def _status(args: argparse.Namespace | None = None) -> int:
     from forgecorp.core.db import Database
+    from forgecorp.deploy import running_state
 
-    data_dir = Path(os.environ.get("FORGECORP_DATA_DIR", ".forgecorp"))
+    directory = Path(getattr(args, "dir", ".") if args is not None else ".")
+    data_dir = Path(os.environ.get("FORGECORP_DATA_DIR", str(directory / ".forgecorp")))
     db_path = Path(os.environ.get("FORGECORP_DB_PATH", str(data_dir / "forgecorp.db")))
-    if not db_path.exists():
-        print(f"No database at {db_path}. Run 'forgecorp init' first.")
+    server = running_state(directory)
+    payload: dict[str, Any] = {"database": str(db_path), "server": server, "tasks": []}
+    if db_path.exists():
+        db = Database(db_path)
+        tasks = db.list_tasks()
+        counts: dict[str, int] = {}
+        for task in tasks:
+            counts[task.status] = counts.get(task.status, 0) + 1
+        payload["tasks"] = [
+            {"id": task.id, "status": task.status, "role": task.role, "title": task.title}
+            for task in tasks
+        ]
+        payload["tasks_total"] = len(tasks)
+        payload["tasks_by_status"] = counts
+    elif not server.get("running"):
+        if args is not None and getattr(args, "json", False):
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"No database at {db_path}. Run 'forgecorp init' first.")
         return 1
-    db = Database(db_path)
-    tasks = db.list_tasks()
-    counts: dict[str, int] = {}
-    for task in tasks:
-        counts[task.status] = counts.get(task.status, 0) + 1
+    if args is not None and getattr(args, "json", False):
+        print(json.dumps(payload, indent=2))
+        return 0
+    if server.get("running"):
+        print(f"Server: running ({server.get('profile')}) {server.get('url')} pid={server.get('pid')} rss={server.get('rss_mb')} MB")
+    else:
+        print("Server: not running")
     print(f"Database: {db_path}")
-    print(f"Tasks: {len(tasks)} " + " ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+    tasks = payload["tasks"]
+    counts = payload.get("tasks_by_status", {})
+    print(f"Tasks: {len(tasks)} " + " ".join(f"{key}={value}" for key, value in sorted(counts.items())))
     for task in tasks:
-        print(f"  [{task.status:>11}] {task.id} ({task.role}) {task.title}")
+        print(f"  [{task['status']:>11}] {task['id']} ({task['role']}) {task['title']}")
     return 0
 
 
@@ -228,8 +271,8 @@ def main(argv: list[str] | None = None) -> int:
             print(render_report(report))
         return 0
     if args.command == "status":
-        return _status()
-    if args.command in {"init", "up", "meet"}:
+        return _status(args)
+    if args.command in {"init", "up", "meet", "down"}:
         from forgecorp.deploy import handle_deploy_command
 
         return handle_deploy_command(args)

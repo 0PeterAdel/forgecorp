@@ -1,0 +1,18 @@
+# Profile C — hybrid-worker
+# Local core plus remote A2A worker bridge and HTTPS mobile access via
+# `tailscale serve`. Uses the same lightweight SQLite/FastAPI core.
+name = "hybrid-worker"
+description = "Local lightweight core + remote A2A worker bridge + tailscale serve HTTPS"
+deploy = "native+tailscale"
+ram_budget_mb = 1800
+services = ["core", "a2a"]
+udp_ports = []
+
+[env]
+FORGECORP_PROFILE = "hybrid-worker"
+FORGECORP_API_HOST = "127.0.0.1"
+FORGECORP_API_PORT = "8787"
+FORGECORP_A2A_ENABLED = "true"
+
+[tailscale]
+serve_port = 8787
