@@ -24,14 +24,14 @@ Branch: `feat/forgecorp-v1` (no remote configured; PR not possible locally)
 - [x] `routing/schema_norm.py` — flatten unions, 64-char tool names, 20 KiB output trim
 - [x] `core/contract.py` — Layer 1 ≤ 3k chars, Layer 2 ≤ 12k chars, Layer 3 paged logs, Layer 4 handoff
 - [x] Exit Gate: 429 failover test + contract size/secret test (26 passed)
-- [ ] Commit `feat(m1): ...`
+- [x] Commit `feat(m1): add capability router, secret isolation, and fixed task contract` (40f83c9)
 
 ## Milestone M2 — ACP Fleet & Long-Running Autonomy Loop (~350 MB RAM)
 
-- [ ] `harnesses/acp_client.py` — unified stdio JSON-RPC client + fake harness fixture
-- [ ] `harnesses/pi_sandbox.py` — bwrap / Docker sandbox runner
-- [ ] `core/orchestrator.py` — fresh session per subtask, verification gate, retries/switches, handoff
-- [ ] Exit Gate: exhaustive failover handoff test until `pytest` exits 0
+- [x] `harnesses/acp_client.py` — unified stdio JSON-RPC client + fake harness fixture
+- [x] `harnesses/pi_sandbox.py` — bwrap / Docker sandbox runner
+- [x] `core/orchestrator.py` — fresh session per subtask, verification gate, retries/switches, handoff
+- [x] Exit Gate: exhaustive failover handoff test until `pytest` exits 0 (18 passed)
 - [ ] Commit `feat(m2): ...`
 
 ## Milestone M3 — Team Collaboration, MCP Hub & ACE Memory (~700 MB RAM)

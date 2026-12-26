@@ -556,6 +556,22 @@ class Database:
             )
             return int(cursor.lastrowid)
 
+    def active_leases(self, *, owner_agent: str | None = None, task_id: str | None = None,
+                      now: datetime | None = None) -> list[dict[str, Any]]:
+        current = now or utcnow()
+        query = "SELECT * FROM file_leases WHERE status = 'active' AND expires_at > ?"
+        params: list[Any] = [iso(current)]
+        if owner_agent:
+            query += " AND owner_agent = ?"
+            params.append(owner_agent)
+        if task_id:
+            query += " AND task_id = ?"
+            params.append(task_id)
+        query += " ORDER BY id"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
     def expire_leases(self, now: datetime | None = None) -> int:
         with self.transaction() as conn:
             cursor = conn.execute(
