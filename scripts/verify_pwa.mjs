@@ -1,4 +1,4 @@
-// Real-browser verification for the ForgeCorp mobile PWA.
+// Real-browser verification for the ForgeCorp Liquid Glass command center.
 // Usage: node scripts/verify_pwa.mjs http://127.0.0.1:8787
 import { createRequire } from "node:module";
 import fs from "node:fs";
@@ -17,17 +17,23 @@ try {
   process.exit(2);
 }
 
+const SHOTS = {
+  desktopHome: "/tmp/forgecorp-desktop-home-1440x900.png",
+  desktopBoardroom: "/tmp/forgecorp-desktop-boardroom-1440x900.png",
+  mobileHome: "/tmp/forgecorp-mobile-home-390x844.png",
+  mobileDrawer: "/tmp/forgecorp-mobile-drawer-390x844.png",
+};
+
 const report = {
   ok: true,
   url: baseUrl,
-  viewport: { width: 390, height: 844 },
   consoleErrors: [],
   pageErrors: [],
   failedRequests: [],
   httpErrors: [],
   websockets: [],
-  views: {},
-  overflowX: null,
+  desktop: {},
+  mobile: {},
   screenshots: [],
 };
 
@@ -63,93 +69,273 @@ try {
   console.error(JSON.stringify({ ok: false, error: `chromium launch failed: ${error.message}` }));
   process.exit(2);
 }
-const context = await browser.newContext({
-  viewport: { width: 390, height: 844 },
-  deviceScaleFactor: 2,
-  isMobile: true,
-  hasTouch: true,
-  locale: "en-US",
-});
-const page = await context.newPage();
-page.on("console", (msg) => {
-  if (msg.type() === "error") report.consoleErrors.push(msg.text());
-});
-page.on("pageerror", (error) => report.pageErrors.push(String(error)));
-page.on("requestfailed", (request) => {
-  report.failedRequests.push({ url: request.url(), error: request.failure()?.errorText });
-});
-page.on("response", (response) => {
-  if (response.status() >= 400) report.httpErrors.push({ url: response.url(), status: response.status() });
-});
-page.on("websocket", (ws) => {
-  report.websockets.push(ws.url());
-  ws.on("socketerror", (err) => report.pageErrors.push(`ws error ${ws.url()}: ${err}`));
-});
+
+function track(page, label) {
+  page.on("console", (msg) => {
+    if (msg.type() === "error") report.consoleErrors.push(`[${label}] ${msg.text()}`);
+  });
+  page.on("pageerror", (error) => report.pageErrors.push(`[${label}] ${String(error)}`));
+  page.on("requestfailed", (request) => {
+    report.failedRequests.push({ page: label, url: request.url(), error: request.failure()?.errorText });
+  });
+  page.on("response", (response) => {
+    if (response.status() >= 400) report.httpErrors.push({ page: label, url: response.url(), status: response.status() });
+  });
+  page.on("websocket", (ws) => {
+    const entry = { page: label, url: ws.url(), closed: false };
+    report.websockets.push(entry);
+    ws.on("close", () => { entry.closed = true; });
+    ws.on("socketerror", (err) => report.pageErrors.push(`[${label}] ws error ${ws.url()}: ${err}`));
+  });
+}
+
+async function shot(page, file) {
+  await page.screenshot({ path: file, animations: "disabled" });
+  report.screenshots.push(file);
+}
+
+async function overflowX(page) {
+  return page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+}
 
 try {
-  await page.goto(baseUrl, { waitUntil: "networkidle", timeout: 20000 });
-  await page.waitForSelector("#view-board.active", { timeout: 8000 });
-  await page.waitForFunction(() => document.querySelector("#live-dot")?.classList.contains("live"), null, { timeout: 8000 });
-  report.views.board = {
-    title: await page.locator("#view-board h1").innerText(),
-    liveDot: await page.locator("#live-dot").evaluate((el) => el.classList.contains("live")),
-    summary: await page.locator("#board-summary").innerText(),
-    kanbanColumns: await page.locator("#kanban .kcol").count(),
-    approvalsRendered: await page.locator("#approval-list .card").count(),
-    eventFeed: (await page.locator("#event-feed").innerText()).slice(0, 200),
-  };
-  report.overflowX = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-  report.screenshots.push("/tmp/forgecorp-pwa-board-390x844.png");
-  await page.screenshot({ path: "/tmp/forgecorp-pwa-board-390x844.png", fullPage: true });
+  /* ------------------------------------------------------------ desktop */
+  const desktopContext = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 1,
+    locale: "en-US",
+    colorScheme: "dark",
+  });
+  const desktop = await desktopContext.newPage();
+  track(desktop, "desktop");
+  await desktop.goto(baseUrl, { waitUntil: "networkidle", timeout: 30000 });
+  await desktop.waitForSelector(".composer-input", { timeout: 8000 });
+  await desktop.waitForSelector(".drawer.open .metric-number", { timeout: 10000 });
+  await desktop.waitForFunction(() => document.fonts?.status === "loaded", null, { timeout: 8000 }).catch(() => {});
+  await desktop.waitForTimeout(900);
 
-  // Boardroom view + real /ws/boardroom connection + text turn.
-  await page.locator('.bottom-nav .nav-btn[data-view="boardroom"]').click();
-  await page.waitForSelector("#view-boardroom.active", { timeout: 5000 });
-  await page.waitForFunction(() => document.querySelectorAll("#persona-floor .persona").length >= 4, null, { timeout: 8000 });
-  await page.waitForTimeout(500);
-  await page.fill("#text-input", "CTO plan the launch sprint");
-  await page.locator("#text-form button[type=submit]").click();
-  await page.waitForFunction(() => document.querySelectorAll("#transcript-feed .bubble").length >= 2, null, { timeout: 8000 });
-  report.views.boardroom = {
-    title: await page.locator("#view-boardroom h1").innerText(),
-    personas: await page.locator("#persona-floor .persona").count(),
-    voiceMode: await page.locator("#voice-mode").innerText(),
-    transcriptBubbles: await page.locator("#transcript-feed .bubble").count(),
-    transcript: (await page.locator("#transcript-feed").innerText()).slice(0, 300),
-  };
-  report.screenshots.push("/tmp/forgecorp-pwa-boardroom-390x844.png");
-  await page.screenshot({ path: "/tmp/forgecorp-pwa-boardroom-390x844.png", fullPage: true });
+  const homeInfo = await desktop.evaluate(() => ({
+    railVisible: Boolean(document.querySelector(".desktop-rail .rail")?.getBoundingClientRect().width),
+    railButtons: document.querySelectorAll(".desktop-rail .rail-btn").length,
+    bottomNavVisible: Boolean(document.querySelector(".mobile-bottom-nav")?.getBoundingClientRect().width > 0),
+    drawerOpen: document.querySelector(".drawer")?.classList.contains("open"),
+    drawerWidth: Math.round(document.querySelector(".drawer")?.getBoundingClientRect().width || 0),
+    composerVisible: Boolean(document.querySelector(".composer")?.getBoundingClientRect().height),
+    quickPills: document.querySelectorAll(".quick-pill").length,
+    heroTitle: document.querySelector(".hero-title")?.textContent?.trim(),
+    services: document.querySelector(".primary-info .muted")?.textContent?.trim(),
+    modelPill: document.querySelector(".model-select .pill-text")?.textContent?.trim(),
+    metric: document.querySelector(".metric-number")?.textContent?.trim(),
+    overflowX: document.documentElement.scrollWidth - window.innerWidth,
+  }));
+  report.desktop.home = homeInfo;
+  await shot(desktop, SHOTS.desktopHome);
 
-  // Fleet & Memory view.
-  await page.locator('.bottom-nav .nav-btn[data-view="fleet"]').click();
-  await page.waitForSelector("#view-fleet.active", { timeout: 5000 });
-  await page.waitForFunction(() => document.querySelectorAll("#fleet-health .health").length >= 2, null, { timeout: 15000 });
-  report.views.fleet = {
-    title: await page.locator("#view-fleet h1").innerText(),
-    healthCards: await page.locator("#fleet-health .health").count(),
-    cooldowns: await page.locator("#cooldown-list .card").count(),
-    worktrees: await page.locator("#worktree-list .card").count(),
-    playbooks: await page.locator("#playbook-list article").count(),
-  };
-  report.screenshots.push("/tmp/forgecorp-pwa-fleet-390x844.png");
-  await page.screenshot({ path: "/tmp/forgecorp-pwa-fleet-390x844.png", fullPage: true });
+  // Model & harness selector: opens a live searchable catalog and closes with Escape.
+  await desktop.locator(".model-pill").click();
+  await desktop.waitForSelector(".model-pop .model-row", { timeout: 8000 });
+  const modelList = await desktop.evaluate(() => ({
+    rows: document.querySelectorAll(".model-pop .model-row").length,
+    harnessTabs: document.querySelectorAll(".model-pop .harness-tabs .mini-chip").length,
+    source: document.querySelector(".model-pop .pop-head strong")?.textContent?.trim(),
+  }));
+  await desktop.keyboard.press("Escape");
+  await desktop.waitForFunction(() => !document.querySelector(".model-pop"), null, { timeout: 4000 });
+  report.desktop.modelPicker = modelList;
 
-  // Desktop sidebar check.
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await page.waitForTimeout(250);
-  report.desktopSidebarVisible = await page.locator(".sidebar").isVisible();
-  report.bottomNavHiddenDesktop = !(await page.locator(".bottom-nav").isVisible());
+  // Customize tab: real accent switch persisted to localStorage.
+  await desktop.locator('.drawer-tab', { hasText: "Customize" }).click();
+  await desktop.waitForSelector(".customize-section .swatch", { timeout: 6000 });
+  const swatches = await desktop.locator(".swatch").count();
+  await desktop.locator(".swatch", { hasText: "Emerald" }).click();
+  await desktop.waitForFunction(() => document.documentElement.dataset.accent === "emerald", null, { timeout: 4000 });
+  const storedAccent = await desktop.evaluate(() => JSON.parse(localStorage.getItem("forgecorp.ui.v1") || "{}").accent);
+  await desktop.locator(".swatch", { hasText: "Ice Cyan" }).click();
+  await desktop.waitForFunction(() => document.documentElement.dataset.accent === "ice", null, { timeout: 4000 });
 
+  // Tokens & Fleet tab: ladder + ACE playbook section render real data.
+  await desktop.locator('.drawer-tab', { hasText: "Tokens & Fleet" }).click();
+  await desktop.waitForSelector(".ladder-card", { timeout: 10000 });
+  await desktop.waitForTimeout(400);
+  const fleetInfo = await desktop.evaluate(() => ({
+    ladders: document.querySelectorAll(".ladder-card").length,
+    playbookCards: document.querySelectorAll(".playbook-card").length,
+    rules: document.querySelectorAll(".rule-row").length,
+  }));
+
+  // Boardroom: live WS turn, then end-meeting compiles a pending approval card.
+  await desktop.locator('.desktop-rail .rail-btn[aria-label="Boardroom"]').click();
+  await desktop.waitForSelector(".boardroom-stage", { timeout: 8000 });
+  await desktop.waitForFunction(() => document.querySelectorAll(".floor .persona").length >= 4, null, { timeout: 8000 });
+  await desktop.waitForFunction(() => document.querySelector(".stage-head .led")?.classList.contains("ok"), null, { timeout: 10000 });
+  await desktop.locator(".composer-input").fill("CTO plan the launch sprint for the new export endpoint");
+  await desktop.locator(".send-btn").click();
+  await desktop.waitForFunction(() => {
+    const assistants = [...document.querySelectorAll(".msg.assistant")];
+    return assistants.length >= 1 && !document.querySelector(".msg .thinking") && !document.querySelector(".msg .spinner");
+  }, null, { timeout: 25000 });
+  await desktop.waitForTimeout(500);
+  const boardroomInfo = await desktop.evaluate(() => ({
+    personas: document.querySelectorAll(".floor .persona").length,
+    messages: document.querySelectorAll(".conversation .msg-row").length,
+    assistantText: document.querySelector(".msg.assistant .msg-text")?.textContent?.slice(0, 240),
+    speakingOrIdle: document.querySelector(".stage-head .meta-chip")?.textContent?.trim(),
+  }));
+
+  // End meeting & compile sprint -> pending 1-tap approval card inside the boardroom thread.
+  await desktop.locator('[data-testid="end-meeting"]').click();
+  await desktop.waitForSelector(".approval-card.pending", { timeout: 25000 });
+  await desktop.waitForFunction(() => document.querySelectorAll(".approval-card.pending .approval-tasks li").length >= 1, null, { timeout: 10000 });
+  await desktop.locator('.drawer-tab', { hasText: "Customize" }).click();
+  await desktop.waitForSelector(".customize-section .swatch", { timeout: 6000 });
+  await desktop.waitForFunction(() => !document.querySelector(".toast"), null, { timeout: 8000 }).catch(() => {});
+  await desktop.waitForTimeout(400);
+  const approvalInfo = await desktop.evaluate(() => ({
+    pendingCards: document.querySelectorAll(".approval-card.pending").length,
+    cardTasks: document.querySelectorAll(".approval-card.pending .approval-tasks li").length,
+    cardTitle: document.querySelector(".approval-card.pending .approval-title h3")?.textContent?.trim(),
+    customizeOpen: Boolean(document.querySelector(".customize-section")),
+    drawerTab: document.querySelector(".drawer-tab.active")?.textContent?.trim(),
+    boardroomMessages: document.querySelectorAll(".conversation .msg-row").length,
+    overflowX: document.documentElement.scrollWidth - window.innerWidth,
+  }));
+  await shot(desktop, SHOTS.desktopBoardroom);
+
+  // Approve the pending card after the screenshot: it leaves the pending state.
+  await desktop.locator(".approval-card.pending .approve-btn").click();
+  await desktop.waitForSelector(".approval-card .approval-done", { timeout: 15000 });
+  approvalInfo.approvedAfterClick = await desktop.locator(".approval-card .approval-done").count() > 0;
+  approvalInfo.pendingAfterClick = await desktop.locator(".approval-card.pending").count();
+  report.desktop.home.swatches = swatches;
+  report.desktop.home.storedAccent = storedAccent;
+  report.desktop.fleet = fleetInfo;
+  report.desktop.boardroom = boardroomInfo;
+  report.desktop.approval = approvalInfo;
+
+  report.desktop.consoleErrors = report.consoleErrors.filter((line) => line.startsWith("[desktop]"));
+  report.desktop.pageErrors = report.pageErrors.filter((line) => line.startsWith("[desktop]"));
+  await desktopContext.close();
+
+  /* ------------------------------------------------------------- mobile */
+  const mobileContext = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 2,
+    isMobile: true,
+    hasTouch: true,
+    locale: "en-US",
+    colorScheme: "dark",
+  });
+  const mobile = await mobileContext.newPage();
+  track(mobile, "mobile");
+  await mobile.goto(baseUrl, { waitUntil: "networkidle", timeout: 30000 });
+  await mobile.waitForSelector(".composer-input", { timeout: 8000 });
+  await mobile.waitForFunction(() => document.fonts?.status === "loaded", null, { timeout: 8000 }).catch(() => {});
+  // Always capture the empty Home state, even if the server already has threads.
+  if (!(await mobile.locator(".home").count())) {
+    await mobile.locator('.mobile-only[aria-label="Open navigation"]').click();
+    await mobile.waitForSelector(".mobile-nav-sheet", { timeout: 5000 });
+    await mobile.locator('.mobile-nav-sheet .rail-btn[aria-label="New thread"]').click();
+    await mobile.waitForSelector(".home .hero-title", { timeout: 8000 });
+  }
+  await mobile.waitForFunction(() => document.querySelectorAll(".quick-pill").length === 4, null, { timeout: 6000 });
+  await mobile.waitForTimeout(700);
+
+  const mobileHome = await mobile.evaluate(() => ({
+    bottomNavVisible: Boolean(document.querySelector(".mobile-bottom-nav")?.getBoundingClientRect().height),
+    bottomNavButtons: document.querySelectorAll(".mobile-bottom-nav .bottom-btn").length,
+    railVisible: Boolean(document.querySelector(".desktop-rail .rail")?.getBoundingClientRect().width),
+    drawerOpen: document.querySelector(".drawer")?.classList.contains("open"),
+    drawerRect: document.querySelector(".drawer")?.getBoundingClientRect().toJSON(),
+    composerVisible: Boolean(document.querySelector(".composer")?.getBoundingClientRect().height),
+    quickPills: document.querySelectorAll(".quick-pill").length,
+    hamburgerVisible: Boolean(document.querySelector(".mobile-only")?.getBoundingClientRect().height),
+    overflowX: document.documentElement.scrollWidth - window.innerWidth,
+  }));
+  report.mobile.home = mobileHome;
+  await shot(mobile, SHOTS.mobileHome);
+
+  // Open Dashboard drawer from the finger-friendly bottom nav.
+  await mobile.locator('.mobile-bottom-nav .bottom-btn', { hasText: "Dashboard" }).click();
+  await mobile.waitForSelector(".drawer.open", { timeout: 6000 });
+  await mobile.waitForSelector(".drawer.open .metric-number", { timeout: 10000 });
+  await mobile.waitForTimeout(700);
+  const mobileDrawer = await mobile.evaluate(() => {
+    const drawer = document.querySelector(".drawer.open")?.getBoundingClientRect();
+    return {
+      drawerOpen: Boolean(drawer),
+      drawerLeft: Math.round(drawer?.left ?? -1),
+      drawerRight: Math.round(drawer?.right ?? -1),
+      drawerWidth: Math.round(drawer?.width ?? 0),
+      backdropVisible: Boolean(document.querySelector(".sheet-backdrop")),
+      tabs: document.querySelectorAll(".drawer-tab").length,
+      metric: document.querySelector(".metric-number")?.textContent?.trim(),
+      overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  report.mobile.drawer = mobileDrawer;
+  await shot(mobile, SHOTS.mobileDrawer);
+
+  // Close the drawer with its close button and confirm the home canvas is visible again.
+  await mobile.locator('.drawer.open button[aria-label="Close dashboard"]').click();
+  await mobile.waitForFunction(() => !document.querySelector(".drawer.open"), null, { timeout: 5000 });
+  await mobile.waitForSelector(".home .hero-title", { timeout: 5000 });
+  report.mobile.drawerClosed = true;
+  report.mobile.consoleErrors = report.consoleErrors.filter((line) => line.startsWith("[mobile]"));
+  report.mobile.pageErrors = report.pageErrors.filter((line) => line.startsWith("[mobile]"));
+  await mobileContext.close();
+
+  const wsUrls = report.websockets.map((item) => item.url);
+  const desktopHomeOk = report.desktop.home.railVisible
+    && report.desktop.home.bottomNavVisible === false
+    && report.desktop.home.drawerOpen === true
+    && report.desktop.home.drawerWidth >= 300
+    && report.desktop.home.composerVisible === true
+    && report.desktop.home.quickPills === 4
+    && report.desktop.home.overflowX <= 0
+    && storedAccent === "emerald"
+    && swatches === 4
+    && modelList.rows >= 3
+    && modelList.harnessTabs >= 4;
+  const desktopBoardroomOk = boardroomInfo.personas >= 4
+    && boardroomInfo.messages >= 2
+    && Boolean(boardroomInfo.assistantText)
+    && approvalInfo.pendingCards >= 1
+    && approvalInfo.cardTasks >= 1
+    && approvalInfo.customizeOpen === true
+    && approvalInfo.drawerTab?.includes("Customize")
+    && approvalInfo.overflowX <= 0
+    && approvalInfo.approvedAfterClick === true
+    && approvalInfo.pendingAfterClick === 0;
+  const mobileOk = mobileHome.bottomNavVisible === true
+    && mobileHome.bottomNavButtons === 4
+    && mobileHome.railVisible === false
+    && mobileHome.drawerOpen === false
+    && mobileHome.composerVisible === true
+    && mobileHome.hamburgerVisible === true
+    && mobileHome.quickPills === 4
+    && mobileHome.overflowX <= 0
+    && mobileDrawer.drawerOpen === true
+    && mobileDrawer.backdropVisible === true
+    && mobileDrawer.tabs === 3
+    && mobileDrawer.drawerLeft >= 0
+    && mobileDrawer.drawerRight <= 390
+    && mobileDrawer.drawerWidth >= 330
+    && mobileDrawer.overflowX <= 0;
+
+  report.websocketsSeen = [...new Set(wsUrls)];
   report.ok = report.consoleErrors.length === 0
     && report.pageErrors.length === 0
     && report.httpErrors.length === 0
     && report.failedRequests.length === 0
-    && report.overflowX <= 0
-    && report.websockets.some((url) => url.endsWith("/ws/events"))
-    && report.websockets.some((url) => url.endsWith("/ws/boardroom"))
-    && report.views.boardroom.transcriptBubbles >= 2
-    && report.desktopSidebarVisible === true
-    && report.bottomNavHiddenDesktop === true;
+    && wsUrls.some((url) => url.endsWith("/ws/events"))
+    && wsUrls.some((url) => url.endsWith("/ws/boardroom"))
+    && desktopHomeOk
+    && desktopBoardroomOk
+    && mobileOk
+    && report.screenshots.every((file) => fs.existsSync(file));
+  if (!report.ok) {
+    report.checks = { desktopHomeOk, desktopBoardroomOk, mobileOk };
+  }
 } catch (error) {
   report.ok = false;
   report.failure = String(error && error.stack ? error.stack : error);

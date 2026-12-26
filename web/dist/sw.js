@@ -1,19 +1,10 @@
-/* Minimal app-shell service worker for the ForgeCorp PWA. */
-const CACHE = "forgecorp-v2";
-const SHELL = [
-  "/",
-  "/index.html",
-  "/styles.css",
-  "/app.js",
-  "/manifest.json",
-  "/icon.svg",
-];
+/* ForgeCorp app-shell service worker (Vite bundle). */
+const CACHE = "forgecorp-glass-v3";
+const SHELL = ["/", "/index.html", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE)
-      .then((cache) => cache.addAll(SHELL))
-      .catch(() => undefined)
+    caches.open(CACHE).then((cache) => cache.addAll(SHELL)).catch(() => undefined)
   );
   self.skipWaiting();
 });
@@ -32,7 +23,15 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/ws/") || url.pathname.startsWith("/mcp")) return;
+  if (
+    url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/ws/") ||
+    url.pathname.startsWith("/mcp") ||
+    url.pathname.startsWith("/sse") ||
+    url.pathname.startsWith("/messages")
+  ) {
+    return;
+  }
   if (request.mode === "navigate") {
     event.respondWith(
       fetch(request)
@@ -42,6 +41,22 @@ self.addEventListener("fetch", (event) => {
           return response;
         })
         .catch(() => caches.match("/index.html").then((cached) => cached || caches.match("/")))
+    );
+    return;
+  }
+  // Hashed Vite assets are immutable; other shell files use network-first.
+  if (url.pathname.startsWith("/assets/")) {
+    event.respondWith(
+      caches.match(request).then((cached) => {
+        if (cached) return cached;
+        return fetch(request).then((response) => {
+          if (response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE).then((cache) => cache.put(request, copy)).catch(() => undefined);
+          }
+          return response;
+        });
+      })
     );
     return;
   }

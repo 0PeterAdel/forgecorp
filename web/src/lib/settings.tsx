@@ -1,0 +1,74 @@
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import type { StaticSettings } from "../types";
+
+const STORAGE_KEY = "forgecorp.ui.v1";
+const DEFAULTS: StaticSettings = {
+  blur: 20,
+  accent: "ice",
+  ambient: true,
+  density: "comfortable",
+  dir: "auto",
+};
+
+interface SettingsValue {
+  ui: StaticSettings;
+  update: (patch: Partial<StaticSettings>) => void;
+  reset: () => void;
+}
+
+const SettingsContext = createContext<SettingsValue>({
+  ui: DEFAULTS,
+  update: () => undefined,
+  reset: () => undefined,
+});
+
+function load(): StaticSettings {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return DEFAULTS;
+    const parsed = JSON.parse(raw) as Partial<StaticSettings>;
+    return {
+      blur: typeof parsed.blur === "number" ? Math.min(36, Math.max(6, parsed.blur)) : DEFAULTS.blur,
+      accent: ["ice", "ocean", "obsidian", "emerald"].includes(String(parsed.accent))
+        ? (parsed.accent as StaticSettings["accent"])
+        : DEFAULTS.accent,
+      ambient: parsed.ambient !== false,
+      density: parsed.density === "compact" ? "compact" : "comfortable",
+      dir: ["auto", "ltr", "rtl"].includes(String(parsed.dir)) ? (parsed.dir as StaticSettings["dir"]) : "auto",
+    };
+  } catch {
+    return DEFAULTS;
+  }
+}
+
+export function SettingsProvider({ children }: { children: ReactNode }) {
+  const [ui, setUi] = useState<StaticSettings>(() => load());
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(ui));
+    } catch {
+      /* storage may be blocked */
+    }
+    const root = document.documentElement;
+    root.dataset.accent = ui.accent;
+    root.dataset.density = ui.density;
+    root.dataset.ambient = ui.ambient ? "on" : "off";
+    root.dataset.reducedTransparency = ui.blur < 8 ? "true" : "false";
+    root.style.setProperty("--glass-blur", `${ui.blur}px`);
+  }, [ui]);
+
+  const value = useMemo<SettingsValue>(
+    () => ({
+      ui,
+      update: (patch) => setUi((prev) => ({ ...prev, ...patch })),
+      reset: () => setUi(DEFAULTS),
+    }),
+    [ui],
+  );
+  return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;
+}
+
+export function useSettings(): SettingsValue {
+  return useContext(SettingsContext);
+}

@@ -1,0 +1,27 @@
+{
+  "name": "ForgeCorp — Autonomous AI Engineering Company",
+  "short_name": "ForgeCorp",
+  "description": "Command center for your autonomous AI engineering company: live board, approvals, boardroom, and fleet memory.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#080D1A",
+  "theme_color": "#080D1A",
+  "categories": ["productivity", "developer"],
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ]
+}

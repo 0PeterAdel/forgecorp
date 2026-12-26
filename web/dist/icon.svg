@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" role="img" aria-label="ForgeCorp">
+  <defs>
+    <linearGradient id="g" x1="24" y1="16" x2="168" y2="176" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0B1730"/>
+      <stop offset="1" stop-color="#050912"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="40" y1="24" x2="152" y2="168" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7DD3FC"/>
+      <stop offset="0.55" stop-color="#38BDF8"/>
+      <stop offset="1" stop-color="#34D399"/>
+    </linearGradient>
+  </defs>
+  <rect width="192" height="192" rx="44" fill="url(#g)"/>
+  <rect x="1" y="1" width="190" height="190" rx="43" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="2"/>
+  <polygon points="96,24 150,54 150,138 96,168 42,138 42,54" fill="rgba(255,255,255,0.04)" stroke="url(#edge)" stroke-width="3.5" stroke-linejoin="round"/>
+  <path d="M72 62h52v14H89v20h28v14H89v26H72V62z" fill="#F2F5F8"/>
+  <circle cx="132" cy="132" r="5" fill="#34D399"/>
+</svg>
