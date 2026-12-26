@@ -43,16 +43,16 @@ Branch: `feat/forgecorp-v1` (no remote configured; PR not possible locally)
 - [x] `memory/ace_playbook.py` — helpful/harmful tagging + 40-rule auto-prune
 - [x] `skills/` — unified SKILL.md library
 - [x] Exit Gate: 4-role worktree/mail integration test + ACE rule creation (19 passed)
-- [ ] Commit `feat(m3): ...`
+- [x] Commit `feat(m3): add worktree steward, policy gates, mcp hub, and ace playbooks` (3ff679a)
 
 ## Milestone M4 — Live Voice Meet & Mobile Control (~1.1 GB RAM)
 
-- [ ] `interfaces/api.py` + `web/` mobile-first PWA
-- [ ] `interfaces/voice_room.py` — single floor-control, serialized TTS, barge-in, Gemini Live + $0 fallback
-- [ ] `interfaces/meeting_compiler.py` — bilingual transcript → dependency-linked contracts
-- [ ] `interfaces/telegram_bot.py` + ntfy alerts
-- [ ] Exit Gate: bilingual meeting-to-tasks + approval card + execution start
-- [ ] Commit `feat(m4): ...`
+- [x] `interfaces/api.py` + `web/` mobile-first PWA (Live Board, Approvals, Diffs, Meet)
+- [x] `interfaces/voice_room.py` — single floor-control, serialized TTS, barge-in, Gemini Live + $0 fallback
+- [x] `interfaces/meeting_compiler.py` — bilingual transcript → dependency-linked contracts
+- [x] `interfaces/telegram_bot.py` + ntfy alerts (dry-run offline harness)
+- [x] Exit Gate: bilingual meeting-to-tasks + approval card + execution start (16 + bilingual API test passed)
+- [x] Commit `feat(m4): add bilingual meeting compiler, voice room, telegram bot, and pwa api`
 
 ## Milestone M5 — Deployment Profiles & v1.0 Packaging
 

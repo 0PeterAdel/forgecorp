@@ -1,0 +1,19 @@
+{
+  "name": "ForgeCorp — Autonomous AI Engineering Company",
+  "short_name": "ForgeCorp",
+  "description": "Mobile control for your autonomous software engineering company: live board, approvals, diffs, and voice meet room.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

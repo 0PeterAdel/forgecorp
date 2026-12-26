@@ -115,6 +115,7 @@ def main() -> int:
             write_file(cwd / "hello.py", FIXED if count >= 1 else BROKEN)
         else:  # complete
             write_file(cwd / "hello.py", FIXED)
+            write_file(cwd / "docs" / "design.md", "# Design\n\nGenerated design notes for acceptance verification.\n")
 
         notify_update(sid, {
             "sessionUpdate": "tool_call",

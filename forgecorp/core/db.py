@@ -164,6 +164,17 @@ CREATE TABLE IF NOT EXISTS session_events (
     payload TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_session_events_session ON session_events(session_id, id);
+
+CREATE TABLE IF NOT EXISTS approval_cards (
+    card_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'approved', 'rejected')),
+    created_at TEXT NOT NULL,
+    decided_at TEXT,
+    decided_by TEXT
+);
 """
 
 
@@ -827,3 +838,46 @@ class Database:
                 "SELECT * FROM session_events WHERE session_id = ? ORDER BY id ASC", (session_id,)
             ).fetchall()
         return [dict(row) for row in rows]
+
+    # ------------------------------------------------------- approval cards
+    def save_approval_card(self, card_id: str, title: str, payload: dict[str, Any],
+                           status: str = "pending") -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO approval_cards (card_id, title, payload, status, created_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (card_id, title, json.dumps(payload, ensure_ascii=False), status, iso(utcnow())),
+            )
+
+    @staticmethod
+    def _card_row(row: sqlite3.Row) -> dict[str, Any]:
+        card = dict(row)
+        card["payload"] = json.loads(card["payload"])
+        card["plan"] = card["payload"]
+        return card
+
+    def get_approval_card(self, card_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM approval_cards WHERE card_id = ?", (card_id,)).fetchone()
+        return self._card_row(row) if row else None
+
+    def list_approval_cards(self, status: str | None = None) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM approval_cards WHERE status = ? ORDER BY created_at ASC", (status,)
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM approval_cards ORDER BY created_at ASC").fetchall()
+        return [self._card_row(row) for row in rows]
+
+    def decide_approval_card(self, card_id: str, status: str, decided_by: str) -> bool:
+        if status not in {"approved", "rejected"}:
+            raise ValueError(f"Unsupported card decision: {status}")
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                """UPDATE approval_cards SET status = ?, decided_at = ?, decided_by = ?
+                   WHERE card_id = ? AND status = 'pending'""",
+                (status, iso(utcnow()), decided_by, card_id),
+            )
+            return cursor.rowcount == 1
