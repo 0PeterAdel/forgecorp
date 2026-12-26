@@ -32,17 +32,17 @@ Branch: `feat/forgecorp-v1` (no remote configured; PR not possible locally)
 - [x] `harnesses/pi_sandbox.py` — bwrap / Docker sandbox runner
 - [x] `core/orchestrator.py` — fresh session per subtask, verification gate, retries/switches, handoff
 - [x] Exit Gate: exhaustive failover handoff test until `pytest` exits 0 (18 passed)
-- [ ] Commit `feat(m2): ...`
+- [x] Commit `feat(m2): add acp fleet client, pi sandbox, and autonomous orchestrator` (91f3f64)
 
 ## Milestone M3 — Team Collaboration, MCP Hub & ACE Memory (~700 MB RAM)
 
-- [ ] `core/worktree.py` — integration branch, per-agent worktrees, leases, merge steward, CI loop
-- [ ] `core/policy.py` — directed comms + Policy-as-Code gates
-- [ ] `mcp_hub/internal_mcp.py` — agent_mail, file_lease, session_read, memory tools
-- [ ] `mcp_hub/metamcp_sync.py` — namespace config, Composio upstream, skills sync
-- [ ] `memory/ace_playbook.py` — helpful/harmful tagging + 40-rule auto-prune
-- [ ] `skills/` — unified SKILL.md library
-- [ ] Exit Gate: 4-role worktree/mail integration test + ACE rule creation
+- [x] `core/worktree.py` — integration branch, per-agent worktrees, leases, merge steward, CI loop
+- [x] `core/policy.py` — directed comms + Policy-as-Code gates
+- [x] `mcp_hub/internal_mcp.py` — agent_mail, file_lease, session_read, memory tools
+- [x] `mcp_hub/metamcp_sync.py` — namespace config, Composio upstream, skills sync
+- [x] `memory/ace_playbook.py` — helpful/harmful tagging + 40-rule auto-prune
+- [x] `skills/` — unified SKILL.md library
+- [x] Exit Gate: 4-role worktree/mail integration test + ACE rule creation (19 passed)
 - [ ] Commit `feat(m3): ...`
 
 ## Milestone M4 — Live Voice Meet & Mobile Control (~1.1 GB RAM)

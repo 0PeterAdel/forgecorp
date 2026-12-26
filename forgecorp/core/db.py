@@ -608,6 +608,11 @@ class Database:
         return conflicts
 
     # -------------------------------------------------------------- agent mail
+    @staticmethod
+    def _address(value: str) -> str:
+        """Canonical mailbox address: role names are case-insensitive and @-free."""
+        return value.strip().lstrip("@").strip().lower()
+
     def send_mail(
         self,
         sender: str,
@@ -622,13 +627,13 @@ class Database:
             cursor = conn.execute(
                 """INSERT INTO agent_mail (sender, recipient, subject, body, thread_id, task_id, created_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (sender, recipient, subject, body, thread_id, task_id, iso(utcnow())),
+                (sender, self._address(recipient), subject, body, thread_id, task_id, iso(utcnow())),
             )
             return int(cursor.lastrowid)
 
     def fetch_inbox(self, recipient: str, *, unread_only: bool = False, limit: int = 50) -> list[dict[str, Any]]:
         query = "SELECT * FROM agent_mail WHERE recipient = ?"
-        params: list[Any] = [recipient]
+        params: list[Any] = [self._address(recipient)]
         if unread_only:
             query += " AND read_at IS NULL"
         query += " ORDER BY id ASC LIMIT ?"

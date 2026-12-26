@@ -1,0 +1,48 @@
+# Declarative Policy-as-Code gates and budget caps for ForgeCorp.
+# Gates with requires_approval=true block until an approval is recorded in the
+# hash-chained audit log. Budget caps pause at 80% and stop at 100%.
+
+version: 1
+
+budget:
+  max_tokens: 1000000
+  max_cost_usd: 25.0
+  pause_at_percent: 80
+  stop_at_percent: 100
+
+gates:
+  - name: merge-to-main
+    action: merge_to_main
+    requires_approval: true
+    approvers: [human, cto]
+    reason: "Protected branch merges need a human approval."
+
+  - name: deploy-production
+    action: deploy
+    requires_approval: true
+    approvers: [human]
+    reason: "Production deployment needs an explicit human approval."
+
+  - name: launch-sprint
+    action: launch_sprint
+    requires_approval: true
+    approvers: [human, cto]
+    reason: "Sprint launches from a meeting need 1-tap approval."
+
+  - name: run-task
+    action: run_task
+    requires_approval: false
+    role: orchestrator
+    reason: "Autonomous task execution is auto-approved."
+
+  - name: escalate-human
+    action: needs_human
+    requires_approval: true
+    approvers: [human]
+    reason: "Blocked work is escalated to a human."
+
+  - name: publish-release
+    action: release
+    requires_approval: true
+    approvers: [human]
+    reason: "Releases need human sign-off."
