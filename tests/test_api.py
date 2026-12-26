@@ -99,10 +99,12 @@ def test_pwa_static_assets_and_websocket_hello(env) -> None:
     client = TestClient(env["app"])
     root = client.get("/")
     assert root.status_code == 200
-    assert "ForgeCorp" in root.text and "manifest.webmanifest" in root.text
+    assert "ForgeCorp" in root.text and "manifest.json" in root.text
     assert client.get("/app.js").status_code == 200
     assert client.get("/styles.css").status_code == 200
-    manifest = client.get("/manifest.webmanifest").json()
+    manifest = client.get("/manifest.json").json()
+    assert client.get("/manifest.webmanifest").status_code == 200
+    assert client.get("/icon.svg").status_code == 200
     assert manifest["display"] == "standalone"
     assert client.get("/sw.js").status_code == 200
 

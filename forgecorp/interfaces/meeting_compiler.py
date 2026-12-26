@@ -10,12 +10,17 @@ from __future__ import annotations
 
 import re
 import uuid
+import asyncio
+import json
+import os
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Mapping, Sequence
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from forgecorp.core.contract import AcceptanceCriterion, TaskContract, freeze_contract, layer1_json
 from forgecorp.core.db import Database, iso, utcnow
-from forgecorp.routing.ladder import RoleRegistry, load_roles
+from forgecorp.routing.ladder import CapabilityRouter, RoleRegistry, load_roles
 
 ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
 LATIN_RE = re.compile(r"[A-Za-z]{2,}")
@@ -153,6 +158,7 @@ class MeetingPlan:
     tasks: list[CompiledTask]
     segments: list[dict[str, str]]
     created_at: str = field(default_factory=lambda: iso(utcnow()))
+    compiled_by: str = "deterministic"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -162,6 +168,7 @@ class MeetingPlan:
             "tasks": [task.to_dict() for task in self.tasks],
             "segments": self.segments,
             "created_at": self.created_at,
+            "compiled_by": self.compiled_by,
         }
 
 
@@ -184,6 +191,7 @@ class MeetingCompiler:
             **{key: list(value) for key, value in (acceptance_commands or {}).items()},
         }
         self.planner = planner
+        self.last_planner_error: str | None = None
 
     def compile(
         self,
@@ -191,6 +199,7 @@ class MeetingCompiler:
         *,
         title: str | None = None,
         plan_id: str | None = None,
+        compiled_by: str | None = None,
     ) -> MeetingPlan:
         segments = split_segments(transcript)
         plan_id = plan_id or f"sprint-{uuid.uuid4().hex[:8]}"
@@ -199,11 +208,15 @@ class MeetingCompiler:
         all_worker_roles = [name for name in ("cto", "backend", "frontend", "analyst", "qa") if name in self.roles.roles]
 
         if self.planner is not None:
-            planned = self.planner("\n".join(segment["text"] for segment in segments), segments)
+            try:
+                planned = self.planner("\n".join(segment["text"] for segment in segments), segments)
+            except Exception as exc:  # noqa: BLE001 - planner failure falls back to deterministic parsing
+                self.last_planner_error = str(exc)
+                planned = None
             if isinstance(planned, dict):
                 raw_tasks = list(planned.get("tasks") or [])
                 title = title or planned.get("title")
-            else:
+            elif planned:
                 raw_tasks = list(planned)
 
         if not raw_tasks:
@@ -313,7 +326,29 @@ class MeetingCompiler:
             summary=summary,
             tasks=compiled,
             segments=segments,
+            compiled_by=compiled_by or ("planner" if raw_tasks and self.planner is not None else "deterministic"),
         )
+
+
+def _store_plan(db: Database, plan: MeetingPlan) -> dict[str, Any]:
+    if not plan.tasks:
+        raise ValueError("No actionable role assignments found in transcript")
+    card_id = f"card-{plan.plan_id}"
+    payload = plan.to_dict()
+    db.save_approval_card(card_id, plan.title, payload, status="pending")
+    db.audit(
+        "meeting.compiled",
+        actor="meeting-compiler",
+        target=card_id,
+        detail={
+            "tasks": len(plan.tasks),
+            "roles": sorted({task.role for task in plan.tasks}),
+            "compiled_by": plan.compiled_by,
+        },
+    )
+    card = db.get_approval_card(card_id)
+    assert card is not None
+    return card
 
 
 def submit_meeting(
@@ -324,23 +359,169 @@ def submit_meeting(
     acceptance_commands: Mapping[str, Sequence[str]] | None = None,
     roles: RoleRegistry | None = None,
     plan_id: str | None = None,
+    compiled_by: str | None = None,
 ) -> dict[str, Any]:
-    """Compile a meeting and store a pending 1-tap approval card."""
+    """Compile a meeting deterministically and store a pending 1-tap approval card."""
     compiler = MeetingCompiler(roles=roles, acceptance_commands=acceptance_commands)
-    plan = compiler.compile(transcript, title=title, plan_id=plan_id)
-    if not plan.tasks:
-        raise ValueError("No actionable role assignments found in transcript")
-    card_id = f"card-{plan.plan_id}"
-    payload = plan.to_dict()
-    db.save_approval_card(card_id, plan.title, payload, status="pending")
-    db.audit(
-        "meeting.compiled",
-        actor="meeting-compiler",
-        target=card_id,
-        detail={"tasks": len(plan.tasks), "roles": sorted({task.role for task in plan.tasks})},
+    plan = compiler.compile(transcript, title=title, plan_id=plan_id, compiled_by=compiled_by)
+    return _store_plan(db, plan)
+
+
+# --------------------------------------------------------------- LLM planner
+class PlannedTaskModel(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    role: str = Field(min_length=1)
+    action: str = "build"
+    goal: str = Field(min_length=3)
+    title: str | None = None
+    task_id: str | None = None
+    depends_on: list[str] = Field(default_factory=list)
+    participants: list[str] = Field(default_factory=list)
+    language: str | None = None
+    acceptance_criteria: list[Any] | None = None
+
+
+class PlannedSprintModel(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    title: str | None = None
+    summary: str | None = None
+    tasks: list[PlannedTaskModel] = Field(default_factory=list)
+
+
+PLANNER_SYSTEM_PROMPT = (
+    "You convert bilingual Arabic/English engineering meeting transcripts into a sprint plan. "
+    "Return ONLY strict JSON matching this schema: "
+    '{"title": string, "summary": string, "tasks": [{"role": one of cto|backend|frontend|analyst|qa, '
+    '"action": one of design|build|test|review|analyze, "goal": string, '
+    '"task_id": short slug, "depends_on": [task_id], "participants": [role], '
+    '"language": "ar"|"en"|"mixed"}]}. '
+    "Keep every concrete assignment from the transcript. Use the transcript language for goals. "
+    "Do not invent tasks that nobody asked for. Do not wrap JSON in prose."
+)
+
+
+def parse_planner_json(text: str) -> dict[str, Any]:
+    """Validate strict JSON from a planner model with Pydantic."""
+    cleaned = str(text or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.S)
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start == -1 or end == -1 or end < start:
+        raise ValueError("planner response contained no JSON object")
+    payload = json.loads(cleaned[start : end + 1])
+    model = PlannedSprintModel.model_validate(payload)
+    return model.model_dump()
+
+
+class LLMPlanner:
+    """Async planner backed by the capability router (strict JSON + validation)."""
+
+    def __init__(self, router: CapabilityRouter, roles: RoleRegistry | None = None, role: str = "cto") -> None:
+        self.router = router
+        self.roles = roles or router.registry
+        self.role = role if role in self.roles.roles else next(iter(self.roles.roles))
+
+    async def plan(
+        self, transcript: str, segments: Sequence[dict[str, str]] | None = None
+    ) -> dict[str, Any]:
+        role_names = sorted(self.roles.roles)
+        lines = [
+            f"Role for this planning call: {self.role}. Available roles: {', '.join(role_names)}.",
+            "Transcript:",
+            transcript,
+        ]
+        if segments:
+            lines.append("Segments:")
+            lines.extend(f"{seg.get('speaker', 'human')}: {seg.get('text', '')}" for seg in segments)
+        result = await asyncio.wait_for(
+            self.router.complete(
+                self.role,
+                [
+                    {"role": "system", "content": PLANNER_SYSTEM_PROMPT},
+                    {"role": "user", "content": "\n".join(lines)},
+                ],
+                temperature=0.1,
+                max_tokens=2500,
+            ),
+            timeout=float(os.environ.get("FORGECORP_PLANNER_TIMEOUT", "45")),
+        )
+        planned = parse_planner_json(result.content)
+        valid_roles = set(self.roles.roles)
+        valid_actions = {"design", "build", "test", "review", "analyze"}
+        tasks: list[dict[str, Any]] = []
+        for task in planned.get("tasks", []):
+            role_name = str(task.get("role", "")).lower().lstrip("@")
+            action = str(task.get("action", "build")).lower()
+            goal = _clean_goal(str(task.get("goal", "")))
+            if role_name not in valid_roles or action not in valid_actions or not goal:
+                continue
+            item = dict(task)
+            item.update(role=role_name, action=action, goal=goal)
+            item.setdefault("participants", [])
+            tasks.append(item)
+        if not tasks:
+            raise ValueError("planner produced no valid tasks")
+        return {"title": planned.get("title"), "summary": planned.get("summary"), "tasks": tasks}
+
+
+async def submit_meeting_async(
+    db: Database,
+    transcript: str | Sequence[dict[str, Any]],
+    *,
+    title: str | None = None,
+    acceptance_commands: Mapping[str, Sequence[str]] | None = None,
+    roles: RoleRegistry | None = None,
+    plan_id: str | None = None,
+    router: CapabilityRouter | None = None,
+    use_llm: bool | None = None,
+) -> dict[str, Any]:
+    """Compile with the LLM planner when configured, then validate/fallback.
+
+    The deterministic bilingual parser is always the fallback when no router is
+    available, the model errors, or the planner output fails validation.
+    """
+    registry = roles or load_roles()
+    planned: dict[str, Any] | None = None
+    planner_error: str | None = None
+    if use_llm is None:
+        use_llm = bool(router) and os.environ.get("FORGECORP_DISABLE_LLM_PLANNER", "") not in {"1", "true", "yes"}
+    if use_llm and router is not None:
+        try:
+            planned = await LLMPlanner(router, registry).plan(
+                "\n".join(segment["text"] for segment in split_segments(transcript))
+            )
+        except Exception as exc:  # noqa: BLE001 - deterministic fallback is mandatory
+            planner_error = f"{type(exc).__name__}: {exc}"[:300]
+            planned = None
+    compiler = MeetingCompiler(
+        roles=registry,
+        acceptance_commands=acceptance_commands,
+        planner=(lambda *_args: planned) if planned else None,
     )
-    card = db.get_approval_card(card_id)
-    assert card is not None
+    compiled_by = "llm" if planned else "deterministic"
+    plan = compiler.compile(
+        transcript,
+        title=title,
+        plan_id=plan_id,
+        compiled_by=compiled_by,
+    )
+    if planned:
+        errors = validate_contracts(plan)
+        if errors or not plan.tasks:
+            planner_error = planner_error or "; ".join(errors[:3]) or "empty plan"
+            planned = None
+            fallback_compiler = MeetingCompiler(roles=registry, acceptance_commands=acceptance_commands)
+            plan = fallback_compiler.compile(
+                transcript, title=title, plan_id=plan_id, compiled_by="deterministic"
+            )
+    if not plan.tasks:
+        plan = compiler.compile(transcript, title=title, plan_id=plan_id, compiled_by="deterministic")
+    card = _store_plan(db, plan)
+    if planner_error:
+        card["planner_error"] = planner_error
     return card
 
 
@@ -418,11 +599,16 @@ def validate_contracts(plan: MeetingPlan) -> list[str]:
 __all__ = [
     "AcceptanceCriterion",
     "CompiledTask",
+    "LLMPlanner",
     "MeetingCompiler",
     "MeetingPlan",
+    "PlannedSprintModel",
+    "PlannedTaskModel",
     "approve_meeting",
     "detect_language",
+    "parse_planner_json",
     "reject_meeting",
     "submit_meeting",
+    "submit_meeting_async",
     "validate_contracts",
 ]
