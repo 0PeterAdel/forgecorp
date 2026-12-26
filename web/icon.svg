@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" role="img" aria-label="ForgeCorp">
+  <rect width="192" height="192" rx="40" fill="#0F1216"/>
+  <polygon points="96,22 152,54 152,138 96,170 40,138 40,54" fill="#161B22" stroke="#38BDF8" stroke-width="4"/>
+  <polygon points="96,42 132,63 132,105 96,84 60,105 60,63" fill="none" stroke="#F2F5F8" stroke-width="5" stroke-linejoin="round"/>
+  <polygon points="96,84 96,150 60,129 60,105" fill="#38BDF8" fill-opacity="0.22" stroke="#38BDF8" stroke-width="3" stroke-linejoin="round"/>
+  <polygon points="96,84 132,105 132,129 96,150" fill="#34D399" fill-opacity="0.18" stroke="#34D399" stroke-width="3" stroke-linejoin="round"/>
+  <circle cx="96" cy="84" r="7" fill="#34D399"/>
+</svg>

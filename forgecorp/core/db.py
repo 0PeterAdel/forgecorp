@@ -1,0 +1,883 @@
+"""SQLite (WAL) storage layer for ForgeCorp.
+
+The database is the single source of truth for tasks, dependencies, leases,
+agent mail, runs, provider cooldowns, and the audit log. Every mutation opens a
+short-lived connection with WAL enabled so concurrent workers in separate
+threads or processes see a consistent state.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import hashlib
+import json
+import sqlite3
+import threading
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Iterator, Sequence
+
+SCHEMA_VERSION = 1
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    goal TEXT NOT NULL,
+    goal_ancestry TEXT NOT NULL DEFAULT '[]',
+    parent_id TEXT,
+    role TEXT NOT NULL DEFAULT 'backend',
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'ready', 'in_progress', 'blocked',
+                          'done', 'failed', 'needs_human')),
+    priority INTEGER NOT NULL DEFAULT 0,
+    acceptance_criteria TEXT NOT NULL DEFAULT '[]',
+    branch TEXT,
+    base_commit TEXT,
+    owner_agent TEXT,
+    attempt INTEGER NOT NULL DEFAULT 0,
+    lease_expires_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS dependencies (
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    depends_on TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    PRIMARY KEY (task_id, depends_on)
+);
+
+CREATE TABLE IF NOT EXISTS file_leases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    path_glob TEXT NOT NULL,
+    owner_agent TEXT NOT NULL,
+    task_id TEXT,
+    branch TEXT,
+    ttl_seconds INTEGER NOT NULL DEFAULT 1800,
+    granted_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active', 'expired', 'released'))
+);
+CREATE INDEX IF NOT EXISTS idx_file_leases_status ON file_leases(status, expires_at);
+
+CREATE TABLE IF NOT EXISTS agent_mail (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sender TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    body TEXT NOT NULL,
+    thread_id TEXT,
+    task_id TEXT,
+    created_at TEXT NOT NULL,
+    read_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_agent_mail_recipient ON agent_mail(recipient, read_at);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS agent_mail_fts USING fts5(
+    subject, body, content='agent_mail', content_rowid='id'
+);
+CREATE TRIGGER IF NOT EXISTS agent_mail_ai AFTER INSERT ON agent_mail BEGIN
+    INSERT INTO agent_mail_fts(rowid, subject, body) VALUES (new.id, new.subject, new.body);
+END;
+CREATE TRIGGER IF NOT EXISTS agent_mail_ad AFTER DELETE ON agent_mail BEGIN
+    INSERT INTO agent_mail_fts(agent_mail_fts, rowid, subject, body)
+    VALUES ('delete', old.id, old.subject, old.body);
+END;
+CREATE TRIGGER IF NOT EXISTS agent_mail_au AFTER UPDATE ON agent_mail BEGIN
+    INSERT INTO agent_mail_fts(agent_mail_fts, rowid, subject, body)
+    VALUES ('delete', old.id, old.subject, old.body);
+    INSERT INTO agent_mail_fts(rowid, subject, body) VALUES (new.id, new.subject, new.body);
+END;
+
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    agent TEXT,
+    harness TEXT,
+    model TEXT,
+    provider TEXT,
+    status TEXT NOT NULL DEFAULT 'running',
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    exit_code INTEGER,
+    tokens_in INTEGER NOT NULL DEFAULT 0,
+    tokens_out INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    contract TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_runs_task ON runs(task_id, started_at);
+
+CREATE TABLE IF NOT EXISTS provider_cooldowns (
+    provider_key TEXT PRIMARY KEY,
+    channel TEXT,
+    provider TEXT,
+    model TEXT,
+    reason TEXT,
+    retry_after_seconds INTEGER,
+    cooldown_until TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    actor TEXT,
+    action TEXT NOT NULL,
+    target TEXT,
+    detail TEXT,
+    prev_hash TEXT NOT NULL,
+    hash TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS playbook_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    role TEXT NOT NULL,
+    rule TEXT NOT NULL,
+    tag TEXT NOT NULL DEFAULT 'neutral'
+        CHECK (tag IN ('helpful', 'harmful', 'neutral')),
+    score INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
+    source TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (role, rule)
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id TEXT PRIMARY KEY,
+    task_id TEXT,
+    role TEXT,
+    harness TEXT,
+    log_path TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS session_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_session_events_session ON session_events(session_id, id);
+
+CREATE TABLE IF NOT EXISTS approval_cards (
+    card_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'approved', 'rejected')),
+    created_at TEXT NOT NULL,
+    decided_at TEXT,
+    decided_by TEXT
+);
+"""
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def parse_iso(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+@dataclass(slots=True)
+class Task:
+    id: str
+    title: str
+    goal: str
+    goal_ancestry: list[str]
+    parent_id: str | None
+    role: str
+    status: str
+    priority: int
+    acceptance_criteria: list[dict[str, Any]]
+    branch: str | None
+    base_commit: str | None
+    owner_agent: str | None
+    attempt: int
+    lease_expires_at: str | None
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> "Task":
+        return cls(
+            id=row["id"],
+            title=row["title"],
+            goal=row["goal"],
+            goal_ancestry=json.loads(row["goal_ancestry"]),
+            parent_id=row["parent_id"],
+            role=row["role"],
+            status=row["status"],
+            priority=row["priority"],
+            acceptance_criteria=json.loads(row["acceptance_criteria"]),
+            branch=row["branch"],
+            base_commit=row["base_commit"],
+            owner_agent=row["owner_agent"],
+            attempt=row["attempt"],
+            lease_expires_at=row["lease_expires_at"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+
+def _glob_to_regex(pattern: str) -> str:
+    """Translate a POSIX path glob where '*' does not cross '/'."""
+    import re
+
+    out: list[str] = []
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "*":
+            if pattern[index : index + 2] == "**":
+                out.append(".*")
+                index += 2
+                if pattern[index : index + 1] == "/":
+                    index += 1
+                    out.append("(?:.*/)?")
+                continue
+            out.append("[^/]*")
+        elif char == "?":
+            out.append("[^/]")
+        else:
+            out.append(re.escape(char))
+        index += 1
+    return "^" + "".join(out) + "$"
+
+
+def _path_matches(path: str, pattern: str) -> bool:
+    import re
+
+    return re.match(_glob_to_regex(pattern.lstrip("./")), path.lstrip("./")) is not None
+
+
+def globs_overlap(first: str, second: str) -> bool:
+    """Return True when two file globs can match a common path.
+
+    This is intentionally conservative: false positives block a lease and ask
+    for a human-safe retry, while false negatives would risk file collisions.
+    """
+    first_clean, second_clean = first.lstrip("./"), second.lstrip("./")
+    if first_clean == second_clean or first_clean in ("*", "**", "**/*") or second_clean in ("*", "**", "**/*"):
+        return True
+
+    def wildcard_free(pattern: str) -> str:
+        return (
+            pattern.replace("**/", "x/")
+            .replace("**", "x")
+            .replace("*", "x")
+            .replace("?", "x")
+        )
+
+    # Compare wildcard-free samples with segment-aware glob matching, then
+    # compare fixed directory prefixes. Top-level '*.py' must not overlap
+    # 'src/main.py' because '*' does not cross '/'.
+    a_sample, b_sample = wildcard_free(first_clean), wildcard_free(second_clean)
+    if _path_matches(a_sample, second_clean) or _path_matches(b_sample, first_clean):
+        return True
+    a_prefix = first_clean.split("*")[0].rstrip("/")
+    b_prefix = second_clean.split("*")[0].rstrip("/")
+    if a_prefix and b_prefix and (a_prefix == b_prefix or a_prefix.startswith(b_prefix + "/") or b_prefix.startswith(a_prefix + "/")):
+        return True
+    return False
+
+
+class Database:
+    """Thin, thread-safe SQLite wrapper with WAL semantics."""
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self.init_schema()
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.path, timeout=30.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA busy_timeout=30000")
+            yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            else:
+                conn.execute("COMMIT")
+
+    def init_schema(self) -> None:
+        with self._lock, self.connect() as conn:
+            conn.executescript(_SCHEMA)
+            conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+    # ------------------------------------------------------------------ tasks
+    def add_task(
+        self,
+        task_id: str,
+        title: str,
+        goal: str,
+        *,
+        role: str = "backend",
+        goal_ancestry: Sequence[str] | None = None,
+        parent_id: str | None = None,
+        priority: int = 0,
+        acceptance_criteria: Sequence[dict[str, Any]] | None = None,
+        branch: str | None = None,
+        base_commit: str | None = None,
+        status: str = "ready",
+    ) -> Task:
+        now = iso(utcnow())
+        ancestry = list(goal_ancestry or ([parent_id] if parent_id else []))
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO tasks (id, title, goal, goal_ancestry, parent_id, role,
+                       status, priority, acceptance_criteria, branch, base_commit,
+                       created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    task_id,
+                    title,
+                    goal,
+                    json.dumps(ancestry, ensure_ascii=False),
+                    parent_id,
+                    role,
+                    status,
+                    priority,
+                    json.dumps(list(acceptance_criteria or []), ensure_ascii=False),
+                    branch,
+                    base_commit,
+                    now,
+                    now,
+                ),
+            )
+        return self.get_task(task_id)
+
+    def get_task(self, task_id: str) -> Task:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if row is None:
+            raise KeyError(task_id)
+        return Task.from_row(row)
+
+    def list_tasks(self, status: str | None = None) -> list[Task]:
+        with self.connect() as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM tasks WHERE status = ? ORDER BY priority DESC, created_at ASC",
+                    (status,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM tasks ORDER BY priority DESC, created_at ASC"
+                ).fetchall()
+        return [Task.from_row(row) for row in rows]
+
+    def add_dependency(self, task_id: str, depends_on: str) -> None:
+        with self.transaction() as conn:
+            self._assert_no_cycle(conn, task_id, depends_on)
+            conn.execute(
+                "INSERT OR IGNORE INTO dependencies (task_id, depends_on) VALUES (?, ?)",
+                (task_id, depends_on),
+            )
+            pending = conn.execute(
+                """SELECT COUNT(*) AS c FROM dependencies d
+                   JOIN tasks t ON t.id = d.depends_on
+                   WHERE d.task_id = ? AND t.status != 'done'""",
+                (task_id,),
+            ).fetchone()["c"]
+            if pending:
+                conn.execute(
+                    "UPDATE tasks SET status = 'blocked', updated_at = ? WHERE id = ? AND status = 'ready'",
+                    (iso(utcnow()), task_id),
+                )
+
+    def _assert_no_cycle(self, conn: sqlite3.Connection, task_id: str, depends_on: str) -> None:
+        if task_id == depends_on:
+            raise ValueError("A task cannot depend on itself")
+        # Adding task -> depends_on creates a cycle if task is reachable from depends_on.
+        seen: set[str] = set()
+        stack = [depends_on]
+        while stack:
+            current = stack.pop()
+            if current == task_id:
+                raise ValueError(f"Dependency cycle detected: {task_id} -> {depends_on}")
+            if current in seen:
+                continue
+            seen.add(current)
+            stack.extend(
+                row["depends_on"]
+                for row in conn.execute(
+                    "SELECT depends_on FROM dependencies WHERE task_id = ?", (current,)
+                ).fetchall()
+            )
+
+    def dependencies_of(self, task_id: str) -> list[str]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT depends_on FROM dependencies WHERE task_id = ? ORDER BY depends_on",
+                (task_id,),
+            ).fetchall()
+        return [row["depends_on"] for row in rows]
+
+    def ready_tasks(self) -> list[Task]:
+        """Unblocked leaf tasks ordered by priority (beads-style ready queue)."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT t.* FROM tasks t
+                   WHERE t.status IN ('ready', 'pending')
+                     AND NOT EXISTS (
+                         SELECT 1 FROM dependencies d
+                         JOIN tasks dep ON dep.id = d.depends_on
+                         WHERE d.task_id = t.id AND dep.status != 'done'
+                     )
+                   ORDER BY t.priority DESC, t.created_at ASC"""
+            ).fetchall()
+        return [Task.from_row(row) for row in rows]
+
+    def refresh_blocked_tasks(self) -> list[str]:
+        """Promote blocked tasks whose dependencies are all done."""
+        now = iso(utcnow())
+        promoted: list[str] = []
+        with self.transaction() as conn:
+            rows = conn.execute(
+                """SELECT t.id FROM tasks t
+                   WHERE t.status = 'blocked'
+                     AND NOT EXISTS (
+                         SELECT 1 FROM dependencies d
+                         JOIN tasks dep ON dep.id = d.depends_on
+                         WHERE d.task_id = t.id AND dep.status != 'done'
+                     )"""
+            ).fetchall()
+            for row in rows:
+                conn.execute(
+                    "UPDATE tasks SET status = 'ready', updated_at = ? WHERE id = ?",
+                    (now, row["id"]),
+                )
+                promoted.append(row["id"])
+        return promoted
+
+    def claim_task(self, task_id: str, agent: str, lease_seconds: int = 1800) -> bool:
+        """Atomically check out a task. Only one caller can win."""
+        now = utcnow()
+        expires = iso(now + timedelta(seconds=lease_seconds))
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                """UPDATE tasks
+                   SET status = 'in_progress', owner_agent = ?, attempt = attempt + 1,
+                       lease_expires_at = ?, updated_at = ?
+                   WHERE id = ? AND status IN ('ready', 'pending')
+                     AND NOT EXISTS (
+                         SELECT 1 FROM dependencies d
+                         JOIN tasks dep ON dep.id = d.depends_on
+                         WHERE d.task_id = tasks.id AND dep.status != 'done'
+                     )""",
+                (agent, expires, iso(now), task_id),
+            )
+            return cursor.rowcount == 1
+
+    def finish_task(self, task_id: str, status: str = "done") -> None:
+        if status not in {"done", "failed", "needs_human", "ready", "blocked"}:
+            raise ValueError(f"Unsupported task status: {status}")
+        with self.transaction() as conn:
+            conn.execute(
+                "UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?",
+                (status, iso(utcnow()), task_id),
+            )
+        self.refresh_blocked_tasks()
+
+    # ------------------------------------------------------------ file leases
+    def acquire_lease(
+        self,
+        path_glob: str,
+        owner_agent: str,
+        *,
+        task_id: str | None = None,
+        branch: str | None = None,
+        ttl_seconds: int = 1800,
+        now: datetime | None = None,
+    ) -> int | None:
+        """Grant an advisory lease or return None when another agent holds it."""
+        current = now or utcnow()
+        expires_dt = current + timedelta(seconds=ttl_seconds)
+        with self.transaction() as conn:
+            conn.execute(
+                "UPDATE file_leases SET status = 'expired' WHERE status = 'active' AND expires_at <= ?",
+                (iso(current),),
+            )
+            active = conn.execute(
+                "SELECT * FROM file_leases WHERE status = 'active' AND owner_agent != ?",
+                (owner_agent,),
+            ).fetchall()
+            for row in active:
+                if globs_overlap(path_glob, row["path_glob"]):
+                    return None
+            # Re-acquiring the same glob renews the existing lease instead of
+            # creating a duplicate row for the same owner.
+            own = conn.execute(
+                "SELECT * FROM file_leases WHERE status = 'active' AND owner_agent = ? AND path_glob = ?",
+                (owner_agent, path_glob),
+            ).fetchone()
+            if own is not None:
+                conn.execute(
+                    """UPDATE file_leases SET ttl_seconds = ?, granted_at = ?, expires_at = ?,
+                           task_id = COALESCE(?, task_id), branch = COALESCE(?, branch)
+                       WHERE id = ?""",
+                    (ttl_seconds, iso(current), iso(expires_dt), task_id, branch, own["id"]),
+                )
+                return int(own["id"])
+            cursor = conn.execute(
+                """INSERT INTO file_leases
+                   (path_glob, owner_agent, task_id, branch, ttl_seconds,
+                    granted_at, expires_at, status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'active')""",
+                (
+                    path_glob,
+                    owner_agent,
+                    task_id,
+                    branch,
+                    ttl_seconds,
+                    iso(current),
+                    iso(expires_dt),
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def active_leases(self, *, owner_agent: str | None = None, task_id: str | None = None,
+                      now: datetime | None = None) -> list[dict[str, Any]]:
+        current = now or utcnow()
+        query = "SELECT * FROM file_leases WHERE status = 'active' AND expires_at > ?"
+        params: list[Any] = [iso(current)]
+        if owner_agent:
+            query += " AND owner_agent = ?"
+            params.append(owner_agent)
+        if task_id:
+            query += " AND task_id = ?"
+            params.append(task_id)
+        query += " ORDER BY id"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def expire_leases(self, now: datetime | None = None) -> int:
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE file_leases SET status = 'expired' WHERE status = 'active' AND expires_at <= ?",
+                (iso(now or utcnow()),),
+            )
+            return cursor.rowcount
+
+    def release_lease(self, lease_id: int) -> bool:
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE file_leases SET status = 'released' WHERE id = ? AND status = 'active'",
+                (lease_id,),
+            )
+            return cursor.rowcount == 1
+
+    def check_lease_conflict(self, path: str, owner_agent: str, now: datetime | None = None) -> list[dict[str, Any]]:
+        """Pre-commit guard: return active leases by others that cover a path."""
+        current = now or utcnow()
+        conflicts: list[dict[str, Any]] = []
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE file_leases SET status = 'expired' WHERE status = 'active' AND expires_at <= ?",
+                (iso(current),),
+            )
+            rows = conn.execute(
+                "SELECT * FROM file_leases WHERE status = 'active' AND owner_agent != ?",
+                (owner_agent,),
+            ).fetchall()
+        clean_path = path.lstrip("./")
+        for row in rows:
+            if globs_overlap(row["path_glob"], clean_path) and fnmatch.fnmatch(clean_path, row["path_glob"]):
+                conflicts.append(dict(row))
+        return conflicts
+
+    # -------------------------------------------------------------- agent mail
+    @staticmethod
+    def _address(value: str) -> str:
+        """Canonical mailbox address: role names are case-insensitive and @-free."""
+        return value.strip().lstrip("@").strip().lower()
+
+    def send_mail(
+        self,
+        sender: str,
+        recipient: str,
+        subject: str,
+        body: str,
+        *,
+        thread_id: str | None = None,
+        task_id: str | None = None,
+    ) -> int:
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                """INSERT INTO agent_mail (sender, recipient, subject, body, thread_id, task_id, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (sender, self._address(recipient), subject, body, thread_id, task_id, iso(utcnow())),
+            )
+            return int(cursor.lastrowid)
+
+    def fetch_inbox(self, recipient: str, *, unread_only: bool = False, limit: int = 50) -> list[dict[str, Any]]:
+        query = "SELECT * FROM agent_mail WHERE recipient = ?"
+        params: list[Any] = [self._address(recipient)]
+        if unread_only:
+            query += " AND read_at IS NULL"
+        query += " ORDER BY id ASC LIMIT ?"
+        params.append(limit)
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def mark_mail_read(self, mail_id: int) -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                "UPDATE agent_mail SET read_at = ? WHERE id = ? AND read_at IS NULL",
+                (iso(utcnow()), mail_id),
+            )
+
+    def search_mail(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT m.* FROM agent_mail_fts f
+                   JOIN agent_mail m ON m.id = f.rowid
+                   WHERE agent_mail_fts MATCH ?
+                   ORDER BY bm25(agent_mail_fts) LIMIT ?""",
+                (query, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    # ------------------------------------------------------------------- runs
+    def record_run(self, task_id: str, *, agent: str | None = None, harness: str | None = None,
+                   model: str | None = None, provider: str | None = None,
+                   contract: dict[str, Any] | None = None) -> int:
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                """INSERT INTO runs (task_id, agent, harness, model, provider, status, started_at, contract)
+                   VALUES (?, ?, ?, ?, ?, 'running', ?, ?)""",
+                (
+                    task_id,
+                    agent,
+                    harness,
+                    model,
+                    provider,
+                    iso(utcnow()),
+                    json.dumps(contract, ensure_ascii=False) if contract is not None else None,
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def finish_run(self, run_id: int, *, status: str, exit_code: int | None = None,
+                   error: str | None = None, tokens_in: int = 0, tokens_out: int = 0) -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                """UPDATE runs SET status = ?, finished_at = ?, exit_code = ?, error = ?,
+                       tokens_in = ?, tokens_out = ? WHERE id = ?""",
+                (status, iso(utcnow()), exit_code, error, tokens_in, tokens_out, run_id),
+            )
+
+    def list_runs(self, task_id: str | None = None) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            if task_id:
+                rows = conn.execute("SELECT * FROM runs WHERE task_id = ? ORDER BY id", (task_id,)).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM runs ORDER BY id").fetchall()
+        return [dict(row) for row in rows]
+
+    # ------------------------------------------------------------- cooldowns
+    def get_cooldown(self, provider_key: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM provider_cooldowns WHERE provider_key = ?", (provider_key,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def set_cooldown(
+        self,
+        provider_key: str,
+        *,
+        cooldown_until: datetime,
+        retry_after_seconds: int | None = None,
+        channel: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        reason: str | None = None,
+    ) -> datetime:
+        """Store a cooldown without ever shortening an authoritative one."""
+        until = parse_iso(iso(cooldown_until.astimezone(timezone.utc)))
+        now = iso(utcnow())
+        with self.transaction() as conn:
+            existing = conn.execute(
+                "SELECT * FROM provider_cooldowns WHERE provider_key = ?", (provider_key,)
+            ).fetchone()
+            if existing is not None:
+                existing_until = parse_iso(existing["cooldown_until"])
+                if existing_until >= until:
+                    return existing_until
+            conn.execute(
+                """INSERT INTO provider_cooldowns
+                   (provider_key, channel, provider, model, reason, retry_after_seconds,
+                    cooldown_until, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(provider_key) DO UPDATE SET
+                       channel=excluded.channel, provider=excluded.provider, model=excluded.model,
+                       reason=excluded.reason, retry_after_seconds=excluded.retry_after_seconds,
+                       cooldown_until=excluded.cooldown_until, updated_at=excluded.updated_at""",
+                (
+                    provider_key,
+                    channel,
+                    provider,
+                    model,
+                    reason,
+                    retry_after_seconds,
+                    iso(until),
+                    now,
+                ),
+            )
+            return until
+
+    def is_cooled_down(self, provider_key: str, now: datetime | None = None) -> bool:
+        row = self.get_cooldown(provider_key)
+        if not row:
+            return False
+        return parse_iso(row["cooldown_until"]) > (now or utcnow())
+
+    # -------------------------------------------------------------- audit log
+    def audit(self, action: str, *, actor: str | None = None, target: str | None = None,
+              detail: dict[str, Any] | str | None = None) -> int:
+        ts = iso(utcnow())
+        detail_text = detail if isinstance(detail, str) or detail is None else json.dumps(detail, ensure_ascii=False, sort_keys=True)
+        with self.transaction() as conn:
+            last = conn.execute("SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+            prev_hash = last["hash"] if last else "GENESIS"
+            payload = json.dumps(
+                {"ts": ts, "actor": actor, "action": action, "target": target, "detail": detail_text, "prev": prev_hash},
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+            digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+            cursor = conn.execute(
+                """INSERT INTO audit_log (ts, actor, action, target, detail, prev_hash, hash)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (ts, actor, action, target, detail_text, prev_hash, digest),
+            )
+            return int(cursor.lastrowid)
+
+    def list_audit(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(row) for row in reversed(rows)]
+
+    def verify_audit_chain(self) -> bool:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM audit_log ORDER BY id ASC").fetchall()
+        prev = "GENESIS"
+        for row in rows:
+            payload = json.dumps(
+                {"ts": row["ts"], "actor": row["actor"], "action": row["action"],
+                 "target": row["target"], "detail": row["detail"], "prev": prev},
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+            expected = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+            if row["prev_hash"] != prev or row["hash"] != expected:
+                return False
+            prev = row["hash"]
+        return True
+
+    # ---------------------------------------------------- sessions (Layer 3)
+    def create_session(self, session_id: str, *, task_id: str | None = None, role: str | None = None,
+                       harness: str | None = None, log_path: str | None = None) -> None:
+        now = iso(utcnow())
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO sessions (session_id, task_id, role, harness, log_path, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (session_id, task_id, role, harness, log_path, now, now),
+            )
+
+    def append_session_event(self, session_id: str, kind: str, payload: dict[str, Any] | str) -> int:
+        text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                "INSERT INTO session_events (session_id, ts, kind, payload) VALUES (?, ?, ?, ?)",
+                (session_id, iso(utcnow()), kind, text),
+            )
+            conn.execute(
+                "UPDATE sessions SET updated_at = ? WHERE session_id = ?", (iso(utcnow()), session_id)
+            )
+            return int(cursor.lastrowid)
+
+    def session_events(self, session_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM session_events WHERE session_id = ? ORDER BY id ASC", (session_id,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    # ------------------------------------------------------- approval cards
+    def save_approval_card(self, card_id: str, title: str, payload: dict[str, Any],
+                           status: str = "pending") -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO approval_cards (card_id, title, payload, status, created_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (card_id, title, json.dumps(payload, ensure_ascii=False), status, iso(utcnow())),
+            )
+
+    @staticmethod
+    def _card_row(row: sqlite3.Row) -> dict[str, Any]:
+        card = dict(row)
+        card["payload"] = json.loads(card["payload"])
+        card["plan"] = card["payload"]
+        return card
+
+    def get_approval_card(self, card_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM approval_cards WHERE card_id = ?", (card_id,)).fetchone()
+        return self._card_row(row) if row else None
+
+    def list_approval_cards(self, status: str | None = None) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM approval_cards WHERE status = ? ORDER BY created_at ASC", (status,)
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM approval_cards ORDER BY created_at ASC").fetchall()
+        return [self._card_row(row) for row in rows]
+
+    def decide_approval_card(self, card_id: str, status: str, decided_by: str) -> bool:
+        if status not in {"approved", "rejected"}:
+            raise ValueError(f"Unsupported card decision: {status}")
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                """UPDATE approval_cards SET status = ?, decided_at = ?, decided_by = ?
+                   WHERE card_id = ? AND status = 'pending'""",
+                (status, iso(utcnow()), decided_by, card_id),
+            )
+            return cursor.rowcount == 1

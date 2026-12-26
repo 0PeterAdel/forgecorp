@@ -1,0 +1,32 @@
+# Profile B — full-local
+# Docker Compose stack for a workstation: core + LiveKit SFU (single UDP mux
+# port 7882) + MetaMCP gateway. Requires Docker and >= 8 GB RAM.
+name: full-local
+description: "Full local stack with Docker Compose: ForgeCorp core, LiveKit SFU, MetaMCP"
+deploy: docker-compose
+ram_budget_mb: 4096
+services:
+  core:
+    image: python:3.12-slim
+    command: "sh -c 'pip install -e . && python -m uvicorn forgecorp.interfaces.api:create_app --factory --host 0.0.0.0 --port 8787'"
+    volumes:
+      - ".:/app"
+    working_dir: /app
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      FORGECORP_PROFILE: full-local
+      FORGECORP_API_HOST: 0.0.0.0
+      FORGECORP_API_PORT: "8787"
+  livekit:
+    image: livekit/livekit-server:latest
+    command: "--dev --bind 0.0.0.0"
+    ports:
+      - "127.0.0.1:7880:7880"
+      - "7882:7882/udp"
+  metamcp:
+    image: metatool/metamcp:latest
+    ports:
+      - "127.0.0.1:12008:12008"
+    environment:
+      METAMCP_API_KEY: "${METAMCP_API_KEY:-}"
