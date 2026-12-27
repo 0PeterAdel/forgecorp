@@ -1,13 +1,22 @@
 import type {
+  AppConnectorInfo,
   ApprovalCard,
   BackendSettings,
   DiffsResponse,
   FleetInfo,
+  IntegrationCatalog,
+  IntegrationsSummary,
   McpInfo,
+  McpProbeResult,
+  McpServerInfo,
   ModelsResponse,
   PlaybooksResponse,
+  ProviderChannelInfo,
+  ProviderKeyInfo,
+  ProvidersResponse,
   RoleInfo,
   SettingsResponse,
+  SkillInfo,
   TaskItem,
   Telemetry,
   ThreadFull,
@@ -101,3 +110,97 @@ export const patchThread = (
   });
 export const deleteThread = (id: string) =>
   api<{ deleted: boolean }>(`/api/threads/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+/* ------------------------------------------------------------------ providers */
+export const getProviders = () => api<ProvidersResponse>("/api/providers");
+export const createProvider = (payload: Record<string, unknown>) =>
+  api<{ provider: ProviderChannelInfo }>("/api/providers", { method: "POST", body: JSON.stringify(payload) });
+export const updateProvider = (id: number, payload: Record<string, unknown>) =>
+  api<{ provider: ProviderChannelInfo }>(`/api/providers/${id}`, { method: "PUT", body: JSON.stringify(payload) });
+export const deleteProvider = (id: number) =>
+  api<{ deleted: boolean }>(`/api/providers/${id}`, { method: "DELETE" });
+export const addProviderKey = (channelId: number, payload: { label?: string; secret: string; enabled?: boolean }) =>
+  api<{ key: ProviderKeyInfo }>(`/api/providers/${channelId}/keys`, { method: "POST", body: JSON.stringify(payload) });
+export const patchProviderKey = (keyId: number, payload: { label?: string; secret?: string; enabled?: boolean; reset_health?: boolean }) =>
+  api<{ key: ProviderKeyInfo }>(`/api/providers/keys/${keyId}`, { method: "PATCH", body: JSON.stringify(payload) });
+export const deleteProviderKey = (keyId: number) =>
+  api<{ deleted: boolean }>(`/api/providers/keys/${keyId}`, { method: "DELETE" });
+export const testProviderKey = (keyId: number) =>
+  api<{ key_id: number; key: ProviderKeyInfo; ok: boolean; latency_ms: number; status_code: number | null; error: string | null }>(
+    `/api/providers/keys/${keyId}/test`,
+    { method: "POST", body: "{}" },
+  );
+export const testAllProviderKeys = (channelId: number, autoDisable = false) =>
+  api<{
+    channel_id: number;
+    tested: number;
+    passed: number;
+    failed: number;
+    auto_disabled: number;
+    results: Array<{ key_id: number; label: string; masked: string; ok: boolean; latency_ms: number; status_code: number | null; error: string | null; auto_disabled: boolean }>;
+    provider: ProviderChannelInfo;
+  }>(`/api/providers/${channelId}/test-all`, { method: "POST", body: JSON.stringify({ auto_disable_failed: autoDisable }) });
+export const syncProviderModels = (channelId: number) =>
+  api<{ channel_id: number; ok: boolean; status_code: number | null; models: string[]; count: number; error: string | null; url: string }>(
+    `/api/providers/${channelId}/sync-models`,
+    { method: "POST", body: "{}" },
+  );
+export const updateProviderRouter = (payload: { base_url?: string; default_rotation_strategy?: string }) =>
+  api<{ router: ProvidersResponse["router"]; provider: ProvidersResponse }>("/api/providers/router", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+
+/* --------------------------------------------------------------- integrations */
+export const getIntegrationsSummary = () => api<IntegrationsSummary>("/api/integrations/summary");
+export const getIntegrationCatalog = () => api<IntegrationCatalog>("/api/integrations/catalog");
+export const getMcpServers = () =>
+  api<{ servers: McpServerInfo[]; transports: string[]; roles: Array<{ name: string; display_name: string }> }>("/api/integrations/mcp");
+export const createMcpServer = (payload: Record<string, unknown>) =>
+  api<{ server: McpServerInfo }>("/api/integrations/mcp", { method: "POST", body: JSON.stringify(payload) });
+export const updateMcpServer = (id: number, payload: Record<string, unknown>) =>
+  api<{ server: McpServerInfo }>(`/api/integrations/mcp/${id}`, { method: "PUT", body: JSON.stringify(payload) });
+export const deleteMcpServer = (id: number) =>
+  api<{ deleted: boolean }>(`/api/integrations/mcp/${id}`, { method: "DELETE" });
+export const testMcpConfig = (payload: Record<string, unknown>) =>
+  api<McpProbeResult>("/api/integrations/mcp/test", { method: "POST", body: JSON.stringify(payload) });
+export const testMcpServer = (id: number) =>
+  api<{ server: McpServerInfo; probe: McpProbeResult }>(`/api/integrations/mcp/${id}/test`, { method: "POST", body: "{}" });
+export const saveMcpPermissions = (id: number, permissions: Record<string, string>) =>
+  api<{ server_id: number; permissions: Record<string, string> }>(`/api/integrations/mcp/${id}/permissions`, {
+    method: "PUT",
+    body: JSON.stringify({ permissions }),
+  });
+export const searchMcpTools = (q: string, limit = 8) =>
+  api<{ query: string; total_tools: number; matched: number; tools: Array<{ server_id: number; server_name: string; name: string; description: string; score: number; inputSchema: Record<string, unknown> }> }>(
+    `/api/integrations/mcp/tools/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+  );
+export const uploadSkill = (filename: string, contentBase64: string) =>
+  api<{ skill: SkillInfo }>("/api/integrations/skills/upload", {
+    method: "POST",
+    body: JSON.stringify({ filename, content_base64: contentBase64 }),
+  });
+export const installSkill = (source: string) =>
+  api<{ skill: SkillInfo; origin: string }>("/api/integrations/skills/install", {
+    method: "POST",
+    body: JSON.stringify({ source }),
+  });
+export const updateSkill = (name: string) =>
+  api<{ skill: SkillInfo; origin: string }>(`/api/integrations/skills/${encodeURIComponent(name)}/update`, {
+    method: "POST",
+    body: "{}",
+  });
+export const deleteSkill = (name: string) =>
+  api<{ deleted: boolean }>(`/api/integrations/skills/${encodeURIComponent(name)}`, { method: "DELETE" });
+export const connectApp = (connectorId: string, config: Record<string, string>) =>
+  api<{ connector: AppConnectorInfo }>(`/api/integrations/catalog/${encodeURIComponent(connectorId)}/connect`, {
+    method: "POST",
+    body: JSON.stringify({ config }),
+  });
+export const patchApp = (connectorId: string, enabled: boolean) =>
+  api<{ connector: AppConnectorInfo }>(`/api/integrations/catalog/${encodeURIComponent(connectorId)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ enabled }),
+  });
+export const disconnectApp = (connectorId: string) =>
+  api<{ deleted: boolean }>(`/api/integrations/catalog/${encodeURIComponent(connectorId)}`, { method: "DELETE" });

@@ -14,6 +14,7 @@ Design invariants:
 from __future__ import annotations
 
 import os
+import random
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -24,7 +25,8 @@ from typing import Any, Awaitable, Callable, Protocol
 import httpx
 import yaml
 
-from forgecorp.core.db import Database, iso, utcnow
+from forgecorp.core.db import Database, iso, parse_iso, utcnow
+from forgecorp.core.secrets import SecretBox
 from forgecorp.routing.schema_norm import normalize_tools, truncate_tool_output
 from forgecorp.routing.secret_proxy import SecretProxy, SecretVault
 
@@ -245,18 +247,130 @@ class FreeLLMAPITransport:
         base_url: str | None = None,
         timeout: float = 60.0,
         client: httpx.AsyncClient | None = None,
+        db: Database | None = None,
+        secret_box: SecretBox | None = None,
     ) -> None:
         self.secret_proxy = secret_proxy or SecretProxy()
+        self.db = db
         self.base_url = (base_url or os.environ.get("FREELLMAPI_BASE_URL", "http://127.0.0.1:3001/v1")).rstrip("/")
         self.timeout = timeout
         self._client = client
+        self._secret_box = secret_box
+        if self._secret_box is None and db is not None:
+            self._secret_box = SecretBox(db.path.parent / ".orx" / "secret.key")
+        self._rr_index: dict[int, int] = {}
         self.models: list[str] = []
         self._models_loaded = False
         self.last_discovery: dict[str, Any] = {}
 
+    # ---------------------------------------------------- provider channels
+    def channel_for(self, provider: str) -> dict[str, Any] | None:
+        if self.db is None:
+            return None
+        try:
+            return self.db.find_provider_channel(provider)
+        except Exception:  # noqa: BLE001 - keep legacy transport working
+            return None
+
+    def _base_url_for(self, provider: str, channel: dict[str, Any] | None = None) -> str:
+        channel = channel if channel is not None else self.channel_for(provider)
+        if channel and channel.get("base_url"):
+            return str(channel["base_url"]).rstrip("/")
+        if provider == "freellmapi":
+            return self.base_url
+        env_name = f"FORGECORP_{provider.upper()}_BASE_URL"
+        base = os.environ.get(env_name)
+        if not base:
+            env_name = f"{provider.upper()}_BASE_URL"
+            base = os.environ.get(env_name)
+        if not base:
+            raise ValueError(f"No base URL for provider '{provider}' (set {env_name})")
+        return str(base).rstrip("/")
+
+    def _models_base_url(self) -> str:
+        return self._base_url_for("freellmapi")
+
+    def _select_key(self, channel: dict[str, Any]) -> tuple[dict[str, Any] | None, list[dict[str, Any]], int]:
+        """Choose a healthy provider key by the channel rotation strategy."""
+        if self.db is None:
+            return None, [], 0
+        keys = [key for key in self.db.list_provider_keys(int(channel["id"])) if key.get("enabled")]
+        if not keys:
+            return None, [], 0
+        now = utcnow()
+        usable: list[dict[str, Any]] = []
+        remaining: list[int] = []
+        for key in keys:
+            cooldown_until = key.get("cooldown_until")
+            if cooldown_until:
+                try:
+                    until = parse_iso(str(cooldown_until))
+                except (TypeError, ValueError):
+                    until = now
+                if until > now:
+                    remaining.append(max(1, int((until - now).total_seconds())))
+                    continue
+            usable.append(key)
+        if not usable:
+            return None, keys, max(remaining) if remaining else 1
+        strategy = str(channel.get("rotation_strategy") or "priority")
+        if strategy == "random":
+            return random.choice(usable), keys, 0
+        if strategy == "round_robin":
+            channel_id = int(channel["id"])
+            index = self._rr_index.get(channel_id, 0)
+            chosen = usable[index % len(usable)]
+            self._rr_index[channel_id] = (index + 1) % max(1, len(usable))
+            return chosen, keys, 0
+        return usable[0], keys, 0
+
+    def _decrypt_key(self, key_row: dict[str, Any]) -> str:
+        if self._secret_box is None:
+            return ""
+        try:
+            return self._secret_box.decrypt(str(key_row.get("secret_ref") or ""))
+        except ValueError:
+            return ""
+
+    def _record_key_response(
+        self,
+        key_row: dict[str, Any] | None,
+        channel: dict[str, Any] | None,
+        started: float,
+        status_code: int,
+        headers: dict[str, str] | None,
+        body: Any,
+    ) -> None:
+        if key_row is None or self.db is None:
+            return
+        latency_ms = max(0, int((time.monotonic() - started) * 1000))
+        if 200 <= status_code < 400:
+            self.db.record_key_outcome(key_row["id"], ok=True, status_code=status_code, latency_ms=latency_ms)
+        elif status_code in (429, 402):
+            retry_after = parse_retry_after(header_value(headers, "retry-after"))
+            seconds = retry_after if retry_after is not None else int((channel or {}).get("cooldown_seconds") or 60)
+            self.db.record_key_outcome(
+                key_row["id"],
+                ok=False,
+                status_code=status_code,
+                latency_ms=latency_ms,
+                rate_limited=True,
+                cooldown_until=utcnow() + timedelta(seconds=max(0, seconds)),
+                error=f"http_{status_code}",
+            )
+        else:
+            self.db.record_key_outcome(
+                key_row["id"],
+                ok=False,
+                status_code=status_code,
+                latency_ms=latency_ms,
+                error=_error_text(body)[:200] or f"http_{status_code}",
+            )
+
     def _url_for(self, entry: LadderEntry) -> str:
-        if entry.provider == "freellmapi":
-            return f"{self.base_url}/chat/completions"
+        channel = self.channel_for(entry.provider)
+        if entry.provider == "freellmapi" or channel is not None:
+            return f"{self._base_url_for(entry.provider, channel)}/chat/completions"
         env_name = f"FORGECORP_{entry.provider.upper()}_BASE_URL"
         base = os.environ.get(env_name)
         if not base:
@@ -275,13 +389,15 @@ class FreeLLMAPITransport:
         if self._models_loaded and not refresh:
             return self.models
         headers = self.secret_proxy.authorize("freellmapi", {})
+        base_url = self._models_base_url()
         client = self._client
         owned = client is None
         if client is None:
             client = httpx.AsyncClient(timeout=min(self.timeout, 10.0))
         try:
-            response = await client.get(f"{self.base_url}/models", headers=headers)
-            self.last_discovery = {"status": response.status_code, "url": f"{self.base_url}/models"}
+            response = await client.get(f"{base_url}/models", headers=headers)
+            self.base_url = base_url
+            self.last_discovery = {"status": response.status_code, "url": f"{base_url}/models"}
             if response.status_code == 200:
                 body = response.json()
                 items = body.get("data", body) if isinstance(body, dict) else body
@@ -340,10 +456,28 @@ class FreeLLMAPITransport:
         }
 
     async def send(self, entry: LadderEntry, request: dict[str, Any]) -> TransportResponse:
+        channel = self.channel_for(entry.provider)
+        key_row: dict[str, Any] | None = None
+        if channel is not None and self.db is not None:
+            key_row, all_keys, cooldown_seconds = self._select_key(channel)
+            if all_keys and key_row is None:
+                return TransportResponse(
+                    status_code=429,
+                    headers={"retry-after": str(cooldown_seconds)},
+                    body={"error": {"message": "all provider keys are cooling down"}},
+                )
         headers = self.secret_proxy.authorize(entry.provider, {"Content-Type": "application/json"})
         model = self._model_for(entry)
+        if channel:
+            mapping = channel.get("model_mapping") or {}
+            if isinstance(mapping, dict):
+                model = str(mapping.get(model) or mapping.get(entry.model) or model)
         if entry.provider == "freellmapi":
             model = await self.resolve_model(model)
+        if key_row is not None:
+            secret = self._decrypt_key(key_row)
+            if secret:
+                headers["Authorization"] = f"Bearer {secret}"
         payload: dict[str, Any] = {
             "model": model,
             "messages": request.get("messages", []),
@@ -362,29 +496,31 @@ class FreeLLMAPITransport:
         except ValueError as exc:
             return TransportResponse(status_code=501, body={"error": {"message": str(exc)}})
 
-        if self._client is not None:
-            response = await self._client.post(url, json=payload, headers=headers)
-            try:
-                body = response.json()
-            except ValueError:
-                body = response.text
-            return TransportResponse(
-                status_code=response.status_code,
-                headers={str(k).lower(): v for k, v in response.headers.items()},
-                body=body,
-            )
-
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            response = await client.post(url, json=payload, headers=headers)
-            try:
-                body = response.json()
-            except ValueError:
-                body = response.text
-            return TransportResponse(
-                status_code=response.status_code,
-                headers={str(k).lower(): v for k, v in response.headers.items()},
-                body=body,
-            )
+        started = time.monotonic()
+        try:
+            if self._client is not None:
+                response = await self._client.post(url, json=payload, headers=headers)
+            else:
+                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                    response = await client.post(url, json=payload, headers=headers)
+        except Exception as exc:  # noqa: BLE001 - record failure then let router fail over
+            if key_row is not None and self.db is not None:
+                self.db.record_key_outcome(
+                    key_row["id"], ok=False, latency_ms=max(0, int((time.monotonic() - started) * 1000)),
+                    error=str(exc)[:200],
+                )
+            raise
+        try:
+            body = response.json()
+        except ValueError:
+            body = response.text
+        response_headers = {str(k).lower(): v for k, v in response.headers.items()}
+        self._record_key_response(key_row, channel, started, response.status_code, response_headers, body)
+        return TransportResponse(
+            status_code=response.status_code,
+            headers=response_headers,
+            body=body,
+        )
 
 
 def extract_content(body: Any) -> str:
@@ -427,7 +563,7 @@ class CapabilityRouter:
         self.registry = registry or load_roles()
         self.secret_proxy = secret_proxy or SecretProxy()
         if transport is None:
-            transport = FreeLLMAPITransport(secret_proxy=self.secret_proxy)
+            transport = FreeLLMAPITransport(secret_proxy=self.secret_proxy, db=self.db, secret_box=None)
         self.transport = transport
         self.default_cooldown_seconds = default_cooldown_seconds
         self.max_consecutive_errors = max_consecutive_errors

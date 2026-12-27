@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
@@ -192,6 +192,85 @@ CREATE TABLE IF NOT EXISTS app_settings (
     value TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+-- Schema v3: provider control plane, MCP hub, connectors.
+CREATE TABLE IF NOT EXISTS provider_channels (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    provider_type TEXT NOT NULL DEFAULT 'custom',
+    base_url TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    priority INTEGER NOT NULL DEFAULT 100,
+    weight INTEGER NOT NULL DEFAULT 1,
+    rotation_strategy TEXT NOT NULL DEFAULT 'priority'
+        CHECK (rotation_strategy IN ('round_robin', 'priority', 'random')),
+    model_mapping_json TEXT NOT NULL DEFAULT '{}',
+    cooldown_seconds INTEGER NOT NULL DEFAULT 60,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS provider_keys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_id INTEGER NOT NULL REFERENCES provider_channels(id) ON DELETE CASCADE,
+    label TEXT NOT NULL,
+    secret_ref TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    health_status TEXT NOT NULL DEFAULT 'unknown'
+        CHECK (health_status IN ('unknown', 'ok', 'rate_limited', 'error')),
+    last_latency_ms INTEGER,
+    last_error TEXT,
+    cooldown_until TEXT,
+    requests_ok INTEGER NOT NULL DEFAULT 0,
+    requests_429 INTEGER NOT NULL DEFAULT 0,
+    requests_err INTEGER NOT NULL DEFAULT 0,
+    last_used_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_provider_keys_channel ON provider_keys(channel_id, enabled);
+
+CREATE TABLE IF NOT EXISTS mcp_servers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    transport TEXT NOT NULL DEFAULT 'stdio'
+        CHECK (transport IN ('stdio', 'http', 'sse')),
+    command TEXT,
+    args_json TEXT NOT NULL DEFAULT '[]',
+    url TEXT,
+    env_json TEXT NOT NULL DEFAULT '{}',
+    headers_json TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    health_status TEXT NOT NULL DEFAULT 'unknown',
+    last_error TEXT,
+    tools_json TEXT NOT NULL DEFAULT '[]',
+    last_tested_at TEXT,
+    created_by TEXT NOT NULL DEFAULT 'local',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mcp_role_permissions (
+    server_id INTEGER NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    access TEXT NOT NULL DEFAULT 'read'
+        CHECK (access IN ('none', 'read', 'write')),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (server_id, role)
+);
+
+CREATE TABLE IF NOT EXISTS app_connectors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    connector_id TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'general',
+    auth_type TEXT NOT NULL DEFAULT 'none',
+    status TEXT NOT NULL DEFAULT 'connected',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -349,9 +428,56 @@ class Database:
 
     def init_schema(self) -> None:
         with self._lock, self.connect() as conn:
+            self._migrate_feature_tables(conn)
             conn.executescript(_SCHEMA)
             self._migrate_task_statuses(conn)
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+    def _migrate_feature_tables(self, conn: sqlite3.Connection) -> None:
+        """Rebuild v3 feature tables when an incompatible pre-release shape exists.
+
+        Older development builds created these tables with TEXT ids and different
+        columns. Drop them child-first so the v3 schema can be created cleanly.
+        """
+        expected = {
+            "provider_channels": {
+                "id", "name", "provider_type", "base_url", "enabled", "priority", "weight",
+                "rotation_strategy", "model_mapping_json", "cooldown_seconds", "created_at", "updated_at",
+            },
+            "provider_keys": {
+                "id", "channel_id", "label", "secret_ref", "enabled", "health_status", "last_latency_ms",
+                "last_error", "cooldown_until", "requests_ok", "requests_429", "requests_err", "last_used_at",
+                "created_at", "updated_at",
+            },
+            "mcp_servers": {
+                "id", "name", "transport", "command", "args_json", "url", "env_json", "headers_json",
+                "enabled", "health_status", "last_error", "tools_json", "last_tested_at", "created_by",
+                "created_at", "updated_at",
+            },
+            "mcp_role_permissions": {"server_id", "role", "access", "updated_at"},
+            "app_connectors": {
+                "id", "connector_id", "name", "category", "auth_type", "status", "enabled",
+                "config_json", "created_at", "updated_at",
+            },
+        }
+        for table in ("mcp_role_permissions", "mcp_servers", "app_connectors", "provider_keys", "provider_channels"):
+            row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+            ).fetchone()
+            if row is None:
+                continue
+            columns = {item["name"]: item["type"].upper() for item in conn.execute(f"PRAGMA table_info({table})")}
+            incompatible = bool(expected[table] - set(columns))
+            if "id" in columns and columns.get("id") != "INTEGER":
+                incompatible = True
+            if column_type := columns.get("channel_id"):
+                if column_type != "INTEGER":
+                    incompatible = True
+            if column_type := columns.get("server_id"):
+                if column_type != "INTEGER":
+                    incompatible = True
+            if incompatible:
+                conn.execute(f"DROP TABLE IF EXISTS {table}")
 
     def _migrate_task_statuses(self, conn: sqlite3.Connection) -> None:
         """Expand the legacy tasks.status CHECK constraint in place (v1 -> v2)."""
@@ -1050,3 +1176,376 @@ class Database:
                     (key, json.dumps(value, ensure_ascii=False), now),
                 )
         return self.get_settings()
+
+    # ------------------------------------------------------- provider channels
+    @staticmethod
+    def _channel_row(row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        item["enabled"] = bool(item.get("enabled"))
+        try:
+            item["model_mapping"] = json.loads(item.get("model_mapping_json") or "{}")
+        except (TypeError, ValueError):
+            item["model_mapping"] = {}
+        return item
+
+    def list_provider_channels(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM provider_channels ORDER BY priority ASC, id ASC"
+            ).fetchall()
+        return [self._channel_row(row) for row in rows]
+
+    def get_provider_channel(self, channel_id: int) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM provider_channels WHERE id = ?", (channel_id,)).fetchone()
+        return self._channel_row(row) if row else None
+
+    def find_provider_channel(self, provider_type: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM provider_channels WHERE provider_type = ? AND enabled = 1 "
+                "ORDER BY priority ASC, id ASC LIMIT 1",
+                (provider_type,),
+            ).fetchone()
+        return self._channel_row(row) if row else None
+
+    def create_provider_channel(
+        self,
+        name: str,
+        provider_type: str,
+        *,
+        base_url: str = "",
+        enabled: bool = True,
+        priority: int = 100,
+        weight: int = 1,
+        rotation_strategy: str = "priority",
+        model_mapping: dict[str, str] | None = None,
+        cooldown_seconds: int = 60,
+    ) -> dict[str, Any]:
+        now = iso(utcnow())
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                """INSERT INTO provider_channels
+                   (name, provider_type, base_url, enabled, priority, weight, rotation_strategy,
+                    model_mapping_json, cooldown_seconds, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    name, provider_type, base_url, int(bool(enabled)), priority, weight,
+                    rotation_strategy, json.dumps(model_mapping or {}, ensure_ascii=False),
+                    cooldown_seconds, now, now,
+                ),
+            )
+            channel_id = int(cursor.lastrowid)
+        return self.get_provider_channel(channel_id)  # type: ignore[return-value]
+
+    def update_provider_channel(self, channel_id: int, **fields: Any) -> dict[str, Any] | None:
+        allowed = {
+            "name", "provider_type", "base_url", "enabled", "priority", "weight",
+            "rotation_strategy", "model_mapping", "cooldown_seconds",
+        }
+        updates: dict[str, Any] = {}
+        for key, value in fields.items():
+            if key not in allowed or value is None:
+                continue
+            if key == "enabled":
+                value = int(bool(value))
+            elif key == "model_mapping":
+                key, value = "model_mapping_json", json.dumps(value, ensure_ascii=False)
+            updates[key] = value
+        if not updates:
+            return self.get_provider_channel(channel_id)
+        updates["updated_at"] = iso(utcnow())
+        columns = ", ".join(f"{key} = ?" for key in updates)
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                f"UPDATE provider_channels SET {columns} WHERE id = ?",
+                (*updates.values(), channel_id),
+            )
+            if cursor.rowcount == 0:
+                return None
+        return self.get_provider_channel(channel_id)
+
+    def delete_provider_channel(self, channel_id: int) -> bool:
+        with self.transaction() as conn:
+            cursor = conn.execute("DELETE FROM provider_channels WHERE id = ?", (channel_id,))
+            return cursor.rowcount == 1
+
+    # ----------------------------------------------------------- provider keys
+    @staticmethod
+    def _key_row(row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        item["enabled"] = bool(item.get("enabled"))
+        return item
+
+    def list_provider_keys(self, channel_id: int | None = None) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            if channel_id is None:
+                rows = conn.execute("SELECT * FROM provider_keys ORDER BY id ASC").fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM provider_keys WHERE channel_id = ? ORDER BY id ASC", (channel_id,)
+                ).fetchall()
+        return [self._key_row(row) for row in rows]
+
+    def get_provider_key(self, key_id: int) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM provider_keys WHERE id = ?", (key_id,)).fetchone()
+        return self._key_row(row) if row else None
+
+    def create_provider_key(self, channel_id: int, label: str, secret_ref: str, *, enabled: bool = True) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            channel = conn.execute("SELECT id FROM provider_channels WHERE id = ?", (channel_id,)).fetchone()
+            if channel is None:
+                return None
+        now = iso(utcnow())
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                """INSERT INTO provider_keys
+                   (channel_id, label, secret_ref, enabled, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (channel_id, label, secret_ref, int(bool(enabled)), now, now),
+            )
+            key_id = int(cursor.lastrowid)
+        return self.get_provider_key(key_id)
+
+    def update_provider_key(self, key_id: int, **fields: Any) -> dict[str, Any] | None:
+        allowed = {
+            "label", "secret_ref", "enabled", "health_status", "last_latency_ms",
+            "last_error", "cooldown_until", "last_used_at",
+        }
+        updates: dict[str, Any] = {}
+        for key, value in fields.items():
+            if key not in allowed:
+                continue
+            if key == "enabled" and value is not None:
+                value = int(bool(value))
+            updates[key] = value
+        if not updates:
+            return self.get_provider_key(key_id)
+        updates["updated_at"] = iso(utcnow())
+        columns = ", ".join(f"{key} = ?" for key in updates)
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                f"UPDATE provider_keys SET {columns} WHERE id = ?",
+                (*updates.values(), key_id),
+            )
+            if cursor.rowcount == 0:
+                return None
+        return self.get_provider_key(key_id)
+
+    def record_key_outcome(
+        self,
+        key_id: int,
+        *,
+        ok: bool,
+        status_code: int | None = None,
+        latency_ms: int | None = None,
+        error: str | None = None,
+        cooldown_until: datetime | None = None,
+        rate_limited: bool = False,
+    ) -> None:
+        now = utcnow()
+        with self.transaction() as conn:
+            if ok:
+                conn.execute(
+                    """UPDATE provider_keys
+                       SET health_status = 'ok', last_latency_ms = ?, last_error = NULL,
+                           cooldown_until = NULL, requests_ok = requests_ok + 1,
+                           last_used_at = ?, updated_at = ?
+                       WHERE id = ?""",
+                    (latency_ms, iso(now), iso(now), key_id),
+                )
+            elif rate_limited:
+                conn.execute(
+                    """UPDATE provider_keys
+                       SET health_status = 'rate_limited', last_latency_ms = ?, last_error = ?,
+                           cooldown_until = ?, requests_429 = requests_429 + 1,
+                           last_used_at = ?, updated_at = ?
+                       WHERE id = ?""",
+                    (
+                        latency_ms,
+                        error or f"http_{status_code}",
+                        iso(cooldown_until) if cooldown_until else None,
+                        iso(now),
+                        iso(now),
+                        key_id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """UPDATE provider_keys
+                       SET health_status = 'error', last_latency_ms = ?, last_error = ?,
+                           requests_err = requests_err + 1, last_used_at = ?, updated_at = ?
+                       WHERE id = ?""",
+                    (latency_ms, (error or f"http_{status_code}")[:300], iso(now), iso(now), key_id),
+                )
+
+    def delete_provider_key(self, key_id: int) -> bool:
+        with self.transaction() as conn:
+            cursor = conn.execute("DELETE FROM provider_keys WHERE id = ?", (key_id,))
+            return cursor.rowcount == 1
+
+    # --------------------------------------------------------------- MCP hub
+    @staticmethod
+    def _mcp_row(row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        item["enabled"] = bool(item.get("enabled"))
+        for key in ("args_json", "env_json", "headers_json", "tools_json"):
+            fallback = "[]" if key in {"args_json", "tools_json"} else "{}"
+            try:
+                item[key.removesuffix("_json")] = json.loads(item.get(key) or fallback)
+            except (TypeError, ValueError):
+                item[key.removesuffix("_json")] = [] if fallback == "[]" else {}
+        return item
+
+    def list_mcp_servers(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM mcp_servers ORDER BY id ASC").fetchall()
+            items = [self._mcp_row(row) for row in rows]
+            for item in items:
+                perms = conn.execute(
+                    "SELECT role, access FROM mcp_role_permissions WHERE server_id = ?", (item["id"],)
+                ).fetchall()
+                item["permissions"] = {row["role"]: row["access"] for row in perms}
+        return items
+
+    def get_mcp_server(self, server_id: int) -> dict[str, Any] | None:
+        item = next((srv for srv in self.list_mcp_servers() if srv["id"] == server_id), None)
+        return item
+
+    def create_mcp_server(
+        self,
+        name: str,
+        transport: str,
+        *,
+        command: str | None = None,
+        args: list[str] | None = None,
+        url: str | None = None,
+        env: dict[str, str] | None = None,
+        headers: dict[str, str] | None = None,
+        enabled: bool = True,
+        tools: list[dict[str, Any]] | None = None,
+        health_status: str = "unknown",
+        last_error: str | None = None,
+        created_by: str = "local",
+    ) -> dict[str, Any]:
+        now = iso(utcnow())
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                """INSERT INTO mcp_servers
+                   (name, transport, command, args_json, url, env_json, headers_json, enabled,
+                    health_status, last_error, tools_json, created_by, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    name, transport, command, json.dumps(args or [], ensure_ascii=False), url,
+                    json.dumps(env or {}, ensure_ascii=False),
+                    json.dumps(headers or {}, ensure_ascii=False), int(bool(enabled)),
+                    health_status, last_error, json.dumps(tools or [], ensure_ascii=False),
+                    created_by, now, now,
+                ),
+            )
+            server_id = int(cursor.lastrowid)
+        return self.get_mcp_server(server_id)  # type: ignore[return-value]
+
+    def update_mcp_server(self, server_id: int, **fields: Any) -> dict[str, Any] | None:
+        allowed = {
+            "name", "transport", "command", "args", "url", "env", "headers", "enabled",
+            "health_status", "last_error", "tools", "last_tested_at",
+        }
+        updates: dict[str, Any] = {}
+        for key, value in fields.items():
+            if key not in allowed:
+                continue
+            if key == "enabled" and value is not None:
+                value = int(bool(value))
+            elif key in {"args", "env", "headers", "tools"} and value is not None:
+                key, value = f"{key}_json", json.dumps(value, ensure_ascii=False)
+            updates[key] = value
+        if not updates:
+            return self.get_mcp_server(server_id)
+        updates["updated_at"] = iso(utcnow())
+        columns = ", ".join(f"{key} = ?" for key in updates)
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                f"UPDATE mcp_servers SET {columns} WHERE id = ?", (*updates.values(), server_id)
+            )
+            if cursor.rowcount == 0:
+                return None
+        return self.get_mcp_server(server_id)
+
+    def delete_mcp_server(self, server_id: int) -> bool:
+        with self.transaction() as conn:
+            cursor = conn.execute("DELETE FROM mcp_servers WHERE id = ?", (server_id,))
+            return cursor.rowcount == 1
+
+    def set_mcp_permissions(self, server_id: int, permissions: dict[str, str]) -> dict[str, str]:
+        now = iso(utcnow())
+        with self.transaction() as conn:
+            for role, access in permissions.items():
+                conn.execute(
+                    """INSERT INTO mcp_role_permissions (server_id, role, access, updated_at)
+                       VALUES (?, ?, ?, ?)
+                       ON CONFLICT(server_id, role) DO UPDATE SET
+                           access = excluded.access, updated_at = excluded.updated_at""",
+                    (server_id, role, access, now),
+                )
+            rows = conn.execute(
+                "SELECT role, access FROM mcp_role_permissions WHERE server_id = ?", (server_id,)
+            ).fetchall()
+        return {row["role"]: row["access"] for row in rows}
+
+    # -------------------------------------------------------- app connectors
+    @staticmethod
+    def _connector_row(row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        item["enabled"] = bool(item.get("enabled"))
+        try:
+            item["config"] = json.loads(item.get("config_json") or "{}")
+        except (TypeError, ValueError):
+            item["config"] = {}
+        return item
+
+    def list_app_connectors(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM app_connectors ORDER BY id ASC").fetchall()
+        return [self._connector_row(row) for row in rows]
+
+    def get_app_connector(self, connector_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM app_connectors WHERE connector_id = ?", (connector_id,)
+            ).fetchone()
+        return self._connector_row(row) if row else None
+
+    def upsert_app_connector(
+        self,
+        connector_id: str,
+        name: str,
+        *,
+        category: str = "general",
+        auth_type: str = "none",
+        status: str = "connected",
+        enabled: bool = True,
+        config: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        now = iso(utcnow())
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO app_connectors
+                   (connector_id, name, category, auth_type, status, enabled, config_json, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(connector_id) DO UPDATE SET
+                       name = excluded.name, category = excluded.category, auth_type = excluded.auth_type,
+                       status = excluded.status, enabled = excluded.enabled,
+                       config_json = excluded.config_json, updated_at = excluded.updated_at""",
+                (
+                    connector_id, name, category, auth_type, status, int(bool(enabled)),
+                    json.dumps(config or {}, ensure_ascii=False), now, now,
+                ),
+            )
+        return self.get_app_connector(connector_id)  # type: ignore[return-value]
+
+    def delete_app_connector(self, connector_id: str) -> bool:
+        with self.transaction() as conn:
+            cursor = conn.execute("DELETE FROM app_connectors WHERE connector_id = ?", (connector_id,))
+            return cursor.rowcount == 1

@@ -10,6 +10,7 @@ import subprocess
 import time
 import uuid
 from dataclasses import asdict
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,10 @@ from pydantic import BaseModel, Field, StrictBool
 from forgecorp import __version__
 from forgecorp.cli import detect_tools, probe_freellmapi
 from forgecorp.core.db import Database, Task, iso, parse_iso, utcnow
+from forgecorp.core.secrets import SecretBox, mask_secret
 from forgecorp.env import load_dotenv
+from forgecorp.mcp_hub import connector_hub
+from forgecorp.mcp_hub import skills_store
 from forgecorp.interfaces.meeting_compiler import (
     approve_meeting,
     reject_meeting,
@@ -43,6 +47,7 @@ from forgecorp.mcp_hub.internal_mcp import (
     create_mcp_router,
 )
 from forgecorp.memory.ace_playbook import ACEMemory
+from forgecorp.routing import provider_hub
 from forgecorp.routing.ladder import CapabilityRouter, config_dir, load_roles
 from forgecorp.routing.secret_proxy import redact_secrets
 
@@ -128,6 +133,109 @@ class SettingsUpdate(BaseModel):
     default_mode: str | None = None
     default_role: str | None = None
     workspace_label: str | None = None
+
+
+class ProviderChannelCreate(BaseModel):
+    name: str | None = None
+    provider_type: str = "custom"
+    base_url: str = ""
+    api_key: str | None = None
+    key_label: str | None = None
+    enabled: bool = True
+    priority: int = 100
+    weight: int = 1
+    rotation_strategy: str = "priority"
+    model_mapping: dict[str, str] = Field(default_factory=dict)
+    cooldown_seconds: int = 60
+
+
+class ProviderChannelUpdate(BaseModel):
+    name: str | None = None
+    provider_type: str | None = None
+    base_url: str | None = None
+    enabled: StrictBool | None = None
+    priority: int | None = None
+    weight: int | None = None
+    rotation_strategy: str | None = None
+    model_mapping: dict[str, str] | None = None
+    cooldown_seconds: int | None = None
+
+
+class ProviderKeyCreate(BaseModel):
+    label: str | None = None
+    secret: str
+    enabled: bool = True
+
+
+class ProviderKeyUpdate(BaseModel):
+    label: str | None = None
+    secret: str | None = None
+    enabled: StrictBool | None = None
+    reset_health: bool = False
+
+
+class ProviderTestAll(BaseModel):
+    auto_disable_failed: bool = False
+
+
+class ProviderRouterUpdate(BaseModel):
+    base_url: str | None = None
+    default_rotation_strategy: str | None = None
+
+
+class McpServerCreate(BaseModel):
+    name: str
+    transport: str = "stdio"
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    url: str | None = None
+    env: dict[str, str] = Field(default_factory=dict)
+    headers: dict[str, str] = Field(default_factory=dict)
+    enabled: bool = True
+
+
+class McpServerUpdate(BaseModel):
+    name: str | None = None
+    transport: str | None = None
+    command: str | None = None
+    args: list[str] | None = None
+    url: str | None = None
+    env: dict[str, str] | None = None
+    headers: dict[str, str] | None = None
+    enabled: StrictBool | None = None
+
+
+class McpProbeRequest(BaseModel):
+    name: str = "probe"
+    transport: str = "stdio"
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    url: str | None = None
+    env: dict[str, str] = Field(default_factory=dict)
+    headers: dict[str, str] = Field(default_factory=dict)
+
+
+class McpPermissionsUpdate(BaseModel):
+    permissions: dict[str, str]
+
+
+class SkillInstallRequest(BaseModel):
+    source: str
+    agents: list[str] | None = None
+
+
+class SkillUploadRequest(BaseModel):
+    filename: str = "SKILL.md"
+    content_base64: str
+
+
+class ConnectorConnect(BaseModel):
+    config: dict[str, str] = Field(default_factory=dict)
+    enabled: bool = True
+
+
+class ConnectorPatch(BaseModel):
+    enabled: StrictBool
 
 
 class ConnectionManager:
@@ -260,6 +368,171 @@ def create_app(
     app.state.roles = registry
     app.state.router = capability_router
     app.state.voice_overrides = dict(voice_overrides or {})
+    secret_box = SecretBox(database.path.parent / ".orx" / "secret.key")
+    app.state.secret_box = secret_box
+    skills_root = (
+        repo / ".agents" / "skills"
+        if repo is not None
+        else Path(os.environ.get("FORGECORP_SKILLS_DIR", str(REPO_ROOT / ".agents" / "skills")))
+    )
+    skills_lock_path = (repo if repo is not None else REPO_ROOT) / "skills-lock.json"
+    app.state.skills_root = skills_root
+    app.state.skills_lock_path = skills_lock_path
+    try:
+        provider_hub.ensure_default_channel(database, secret_box)
+    except Exception:  # noqa: BLE001 - channel seeding must never block startup
+        pass
+
+    def _router_settings() -> dict[str, Any]:
+        stored = database.get_settings()
+        base_url = provider_hub.PROVIDER_PRESETS["freellmapi"]["base_url"]
+        try:
+            base_url = str(json.loads(stored.get("freellmapi_base_url", "null")) or base_url)
+        except (TypeError, ValueError):
+            base_url = os.environ.get("FREELLMAPI_BASE_URL", base_url)
+        strategy = "priority"
+        try:
+            value = json.loads(stored.get("default_rotation_strategy", "\"priority\""))
+            if value in provider_hub.ROTATION_STRATEGIES:
+                strategy = value
+        except (TypeError, ValueError):
+            strategy = "priority"
+        freellmapi_channel = database.find_provider_channel("freellmapi") or next(
+            (item for item in database.list_provider_channels() if item["provider_type"] == "freellmapi"), None
+        )
+        return {
+            "base_url": base_url,
+            "default_rotation_strategy": strategy,
+            "freellmapi_base_url": (freellmapi_channel or {}).get("base_url") or base_url,
+        }
+
+    def _providers_payload(freelmapi_health: dict[str, Any] | None = None) -> dict[str, Any]:
+        channels = [
+            provider_hub.public_channel(database, secret_box, channel)
+            for channel in database.list_provider_channels()
+        ]
+        keys = [key for channel in channels for key in channel["keys"]]
+        strategy = _router_settings()["default_rotation_strategy"]
+        freellmapi_channel = next((item for item in channels if item["provider_type"] == "freellmapi"), None)
+        health = dict(freelmapi_health or {})
+        return {
+            "providers": channels,
+            "keys": keys,
+            "count": len(channels),
+            "router": {
+                **_router_settings(),
+                "freellmapi_health": health,
+                "freellmapi_live": bool(health.get("live")),
+                "freellmapi_models_count": int(health.get("models_count") or 0),
+            },
+            "secret_storage": secret_box.status(),
+            "provider_types": list(provider_hub.PROVIDER_TYPES),
+            "rotation_strategies": list(provider_hub.ROTATION_STRATEGIES),
+            "presets": {
+                key: {
+                    "name": value["name"],
+                    "base_url": value["base_url"],
+                    "auth": value["auth"],
+                    "key_hint": value.get("key_hint", ""),
+                }
+                for key, value in provider_hub.PROVIDER_PRESETS.items()
+            },
+            "stats": {
+                "total_channels": len(channels),
+                "active_channels": sum(1 for item in channels if item["enabled"]),
+                "active_keys": sum(1 for key in keys if key["enabled"]),
+                "total_keys": len(keys),
+                "healthy_keys": sum(1 for key in keys if key["health_status"] == "ok"),
+                "rate_limited_keys": sum(
+                    1 for key in keys if key["health_status"] == "rate_limited" or key["cooldown_active"]
+                ),
+                "error_keys": sum(1 for key in keys if key["health_status"] == "error"),
+                "discovered_models": int(health.get("models_count") or 0),
+            },
+            "timestamp": iso(utcnow()),
+        }
+
+    def _seal_map(mapping: dict[str, Any] | None) -> dict[str, str]:
+        sealed: dict[str, str] = {}
+        for key, value in (mapping or {}).items():
+            text = str(value)
+            if not text:
+                continue
+            sealed[str(key)] = secret_box.encrypt(text)
+        return sealed
+
+    def _open_map(mapping: dict[str, Any] | None) -> dict[str, str]:
+        opened: dict[str, str] = {}
+        for key, value in (mapping or {}).items():
+            try:
+                opened[str(key)] = secret_box.decrypt(str(value))
+            except ValueError:
+                opened[str(key)] = ""
+        return opened
+
+    def _public_mcp_server(server: dict[str, Any]) -> dict[str, Any]:
+        permissions = {
+            name: "read" for name in registry.roles
+        }
+        permissions.update(
+            {role: access for role, access in (server.get("permissions") or {}).items() if role in registry.roles}
+        )
+        tools = server.get("tools") or []
+        return {
+            "id": server["id"],
+            "name": server["name"],
+            "transport": server["transport"],
+            "command": server.get("command") or "",
+            "args": list(server.get("args") or []),
+            "url": server.get("url") or "",
+            "env": connector_hub.mask_config(_open_map(server.get("env"))),
+            "headers": connector_hub.mask_config(_open_map(server.get("headers"))),
+            "env_keys": sorted((server.get("env") or {}).keys()),
+            "header_keys": sorted((server.get("headers") or {}).keys()),
+            "enabled": bool(server.get("enabled")),
+            "health_status": server.get("health_status") or "unknown",
+            "last_error": server.get("last_error"),
+            "tools": tools,
+            "tool_count": len(tools),
+            "permissions": permissions,
+            "last_tested_at": server.get("last_tested_at"),
+            "created_by": server.get("created_by") or "local",
+            "created_at": server.get("created_at"),
+            "updated_at": server.get("updated_at"),
+        }
+
+    def _mcp_probe_config(server: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "name": server["name"],
+            "transport": server["transport"],
+            "command": server.get("command"),
+            "args": list(server.get("args") or []),
+            "url": server.get("url"),
+            "env": _open_map(server.get("env")),
+            "headers": _open_map(server.get("headers")),
+        }
+
+    def _validate_channel_fields(provider_type: str | None, rotation_strategy: str | None, base_url: str | None) -> None:
+        if provider_type is not None and provider_type not in provider_hub.PROVIDER_TYPES:
+            raise HTTPException(status_code=400, detail=f"provider_type must be one of {list(provider_hub.PROVIDER_TYPES)}")
+        if rotation_strategy is not None and rotation_strategy not in provider_hub.ROTATION_STRATEGIES:
+            raise HTTPException(status_code=400, detail=f"rotation_strategy must be one of {list(provider_hub.ROTATION_STRATEGIES)}")
+        if base_url:
+            if not base_url.startswith(("http://", "https://")) or len(base_url) > 400:
+                raise HTTPException(status_code=400, detail="base_url must be an http(s) URL")
+
+    def _sync_router_live() -> None:
+        settings = _router_settings()
+        if capability_router is not None:
+            transport = getattr(capability_router, "transport", None)
+            if transport is not None and hasattr(transport, "base_url"):
+                transport.base_url = str(settings["freellmapi_base_url"]).rstrip("/")
+            if transport is not None and hasattr(transport, "models"):
+                transport.models = []  # type: ignore[attr-defined]
+                transport._models_loaded = False  # type: ignore[attr-defined]
+        for attr in ("fleet_cache", "models_cache"):
+            if hasattr(app.state, attr):
+                delattr(app.state, attr)
 
     def _task_detail(task_id: str) -> dict[str, Any]:
         try:
@@ -1043,6 +1316,636 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Approval card not found: {card_id}") from exc
         await manager.broadcast({"type": "meeting.rejected", "card_id": card_id})
         return {"rejected": True, **result}
+
+    # -------------------------------------------------- providers control plane
+    async def _freellmapi_health() -> dict[str, Any]:
+        try:
+            fleet = await _fleet_payload()
+            return dict(fleet.get("freellmapi") or {})
+        except Exception:  # noqa: BLE001 - provider page still renders without fleet
+            return {}
+
+    def _apply_probe_result(key_row: dict[str, Any], channel: dict[str, Any], result: dict[str, Any]) -> None:
+        key_id = int(key_row["id"])
+        latency = int(result.get("latency_ms") or 0)
+        status_code = result.get("status_code")
+        if result.get("ok"):
+            database.record_key_outcome(key_id, ok=True, status_code=status_code, latency_ms=latency)
+        elif status_code in (429, 402):
+            seconds = int(channel.get("cooldown_seconds") or 60)
+            database.record_key_outcome(
+                key_id, ok=False, status_code=status_code, latency_ms=latency, rate_limited=True,
+                cooldown_until=utcnow() + timedelta(seconds=seconds), error=str(result.get("error") or f"http_{status_code}"),
+            )
+        else:
+            database.record_key_outcome(
+                key_id, ok=False, status_code=status_code, latency_ms=latency,
+                error=str(result.get("error") or (f"http_{status_code}" if status_code else "probe_failed")),
+            )
+
+    @app.get("/api/providers")
+    async def list_providers() -> dict[str, Any]:
+        return _providers_payload(await _freellmapi_health())
+
+    @app.post("/api/providers", status_code=201)
+    async def create_provider(payload: ProviderChannelCreate) -> dict[str, Any]:
+        provider_type = payload.provider_type.strip()
+        _validate_channel_fields(provider_type, payload.rotation_strategy, payload.base_url.strip())
+        preset = provider_hub.PROVIDER_PRESETS.get(provider_type, {})
+        name = (payload.name or preset.get("name") or provider_type).strip()[:80]
+        if not name:
+            raise HTTPException(status_code=400, detail="name must not be empty")
+        base_url = payload.base_url.strip() or str(preset.get("base_url") or "")
+        if provider_type != "ollama" and not base_url:
+            raise HTTPException(status_code=400, detail="base_url is required for this provider type")
+        channel = database.create_provider_channel(
+            name,
+            provider_type,
+            base_url=base_url,
+            enabled=payload.enabled,
+            priority=max(0, min(int(payload.priority), 10000)),
+            weight=max(1, min(int(payload.weight), 100)),
+            rotation_strategy=payload.rotation_strategy,
+            model_mapping=payload.model_mapping,
+            cooldown_seconds=max(0, min(int(payload.cooldown_seconds), 86400)),
+        )
+        if payload.api_key and payload.api_key.strip():
+            database.create_provider_key(
+                int(channel["id"]), (payload.key_label or "Primary key").strip()[:80],
+                secret_box.encrypt(payload.api_key.strip()), enabled=True,
+            )
+        database.audit("providers.channel_created", actor="human", target=str(channel["id"]),
+                       detail={"provider_type": provider_type, "name": name})
+        _sync_router_live()
+        return {"provider": provider_hub.public_channel(database, secret_box, channel)}
+
+    @app.put("/api/providers/router")
+    async def update_provider_router(payload: ProviderRouterUpdate) -> dict[str, Any]:
+        updates: dict[str, Any] = {}
+        base_url = payload.base_url.strip() if payload.base_url is not None else None
+        if base_url is not None:
+            if not base_url.startswith(("http://", "https://")) or len(base_url) > 400:
+                raise HTTPException(status_code=400, detail="base_url must be an http(s) URL")
+            updates["freellmapi_base_url"] = base_url
+        strategy = payload.default_rotation_strategy
+        if strategy is not None:
+            if strategy not in provider_hub.ROTATION_STRATEGIES:
+                raise HTTPException(status_code=400, detail=f"default_rotation_strategy must be one of {list(provider_hub.ROTATION_STRATEGIES)}")
+            updates["default_rotation_strategy"] = strategy
+        if not updates:
+            raise HTTPException(status_code=400, detail="no router settings provided")
+        database.set_settings(updates)
+        channel = database.find_provider_channel("freellmapi")
+        if channel is None:
+            channel = database.create_provider_channel(
+                provider_hub.PROVIDER_PRESETS["freellmapi"]["name"], "freellmapi",
+                base_url=updates.get("freellmapi_base_url") or provider_hub.PROVIDER_PRESETS["freellmapi"]["base_url"],
+                rotation_strategy=updates.get("default_rotation_strategy") or "priority",
+                priority=1,
+            )
+        else:
+            database.update_provider_channel(
+                int(channel["id"]),
+                base_url=updates.get("freellmapi_base_url"),
+                rotation_strategy=updates.get("default_rotation_strategy"),
+            )
+        database.audit("providers.router_updated", actor="human", target="freellmapi", detail={"keys": sorted(updates)})
+        _sync_router_live()
+        return {"router": _router_settings(), "provider": _providers_payload(await _freellmapi_health())}
+
+    @app.put("/api/providers/{channel_id}")
+    async def update_provider(channel_id: int, payload: ProviderChannelUpdate) -> dict[str, Any]:
+        channel = database.get_provider_channel(channel_id)
+        if channel is None:
+            raise HTTPException(status_code=404, detail=f"Provider channel not found: {channel_id}")
+        _validate_channel_fields(payload.provider_type, payload.rotation_strategy, payload.base_url.strip() if payload.base_url else None)
+        fields: dict[str, Any] = {}
+        if payload.name is not None:
+            name = payload.name.strip()
+            if not name:
+                raise HTTPException(status_code=400, detail="name must not be empty")
+            fields["name"] = name[:80]
+        if payload.provider_type is not None:
+            fields["provider_type"] = payload.provider_type
+        if payload.base_url is not None:
+            fields["base_url"] = payload.base_url.strip()
+        if payload.enabled is not None:
+            fields["enabled"] = payload.enabled
+        if payload.priority is not None:
+            fields["priority"] = max(0, min(int(payload.priority), 10000))
+        if payload.weight is not None:
+            fields["weight"] = max(1, min(int(payload.weight), 100))
+        if payload.rotation_strategy is not None:
+            fields["rotation_strategy"] = payload.rotation_strategy
+        if payload.model_mapping is not None:
+            fields["model_mapping"] = payload.model_mapping
+        if payload.cooldown_seconds is not None:
+            fields["cooldown_seconds"] = max(0, min(int(payload.cooldown_seconds), 86400))
+        updated = database.update_provider_channel(channel_id, **fields)
+        database.audit("providers.channel_updated", actor="human", target=str(channel_id), detail={"fields": sorted(fields)})
+        _sync_router_live()
+        return {"provider": provider_hub.public_channel(database, secret_box, updated)}  # type: ignore[arg-type]
+
+    @app.delete("/api/providers/{channel_id}")
+    async def delete_provider(channel_id: int) -> dict[str, Any]:
+        if not database.delete_provider_channel(channel_id):
+            raise HTTPException(status_code=404, detail=f"Provider channel not found: {channel_id}")
+        database.audit("providers.channel_deleted", actor="human", target=str(channel_id))
+        _sync_router_live()
+        return {"deleted": True, "id": channel_id}
+
+    @app.post("/api/providers/{channel_id}/keys", status_code=201)
+    async def add_provider_key(channel_id: int, payload: ProviderKeyCreate) -> dict[str, Any]:
+        channel = database.get_provider_channel(channel_id)
+        if channel is None:
+            raise HTTPException(status_code=404, detail=f"Provider channel not found: {channel_id}")
+        secret = payload.secret.strip()
+        if not secret:
+            raise HTTPException(status_code=400, detail="secret must not be empty")
+        if len(secret) > 4000:
+            raise HTTPException(status_code=400, detail="secret is too long")
+        existing = database.list_provider_keys(channel_id)
+        label = (payload.label or f"Key {len(existing) + 1}").strip()[:80] or f"Key {len(existing) + 1}"
+        key = database.create_provider_key(
+            channel_id, label, secret_box.encrypt(secret), enabled=payload.enabled
+        )
+        database.audit("providers.key_added", actor="human", target=str(channel_id),
+                       detail={"key_id": key["id"], "label": label})
+        return {"key": provider_hub.public_key(secret_box, key)}  # type: ignore[arg-type]
+
+    @app.patch("/api/providers/keys/{key_id}")
+    async def update_provider_key(key_id: int, payload: ProviderKeyUpdate) -> dict[str, Any]:
+        key_row = database.get_provider_key(key_id)
+        if key_row is None:
+            raise HTTPException(status_code=404, detail=f"Provider key not found: {key_id}")
+        fields: dict[str, Any] = {}
+        if payload.label is not None:
+            label = payload.label.strip()
+            if not label:
+                raise HTTPException(status_code=400, detail="label must not be empty")
+            fields["label"] = label[:80]
+        if payload.secret is not None:
+            secret = payload.secret.strip()
+            if not secret:
+                raise HTTPException(status_code=400, detail="secret must not be empty")
+            fields["secret_ref"] = secret_box.encrypt(secret)
+        if payload.enabled is not None:
+            fields["enabled"] = payload.enabled
+        if payload.reset_health:
+            fields.update({"health_status": "unknown", "last_error": None, "cooldown_until": None})
+        updated = database.update_provider_key(key_id, **fields)
+        database.audit("providers.key_updated", actor="human", target=str(key_id), detail={"fields": sorted(fields)})
+        return {"key": provider_hub.public_key(secret_box, updated)}  # type: ignore[arg-type]
+
+    @app.delete("/api/providers/keys/{key_id}")
+    async def delete_provider_key(key_id: int) -> dict[str, Any]:
+        if not database.delete_provider_key(key_id):
+            raise HTTPException(status_code=404, detail=f"Provider key not found: {key_id}")
+        database.audit("providers.key_deleted", actor="human", target=str(key_id))
+        return {"deleted": True, "id": key_id}
+
+    @app.post("/api/providers/keys/{key_id}/test")
+    async def test_provider_key(key_id: int) -> dict[str, Any]:
+        key_row = database.get_provider_key(key_id)
+        if key_row is None:
+            raise HTTPException(status_code=404, detail=f"Provider key not found: {key_id}")
+        channel = database.get_provider_channel(int(key_row["channel_id"]))
+        if channel is None:
+            raise HTTPException(status_code=404, detail="Provider channel not found")
+        secret = provider_hub.channel_secret(secret_box, key_row)
+        result = await provider_hub.probe_key(channel, secret)
+        _apply_probe_result(key_row, channel, result)
+        database.audit("providers.key_tested", actor="human", target=str(key_id),
+                       detail={"ok": result.get("ok"), "status_code": result.get("status_code")})
+        refreshed = database.get_provider_key(key_id)
+        return {
+            "key_id": key_id,
+            "key": provider_hub.public_key(secret_box, refreshed),  # type: ignore[arg-type]
+            "ok": bool(result.get("ok")),
+            "latency_ms": int(result.get("latency_ms") or 0),
+            "status_code": result.get("status_code"),
+            "error": result.get("error"),
+        }
+
+    @app.post("/api/providers/{channel_id}/test-all")
+    async def test_all_provider_keys(channel_id: int, payload: ProviderTestAll | None = None) -> dict[str, Any]:
+        channel = database.get_provider_channel(channel_id)
+        if channel is None:
+            raise HTTPException(status_code=404, detail=f"Provider channel not found: {channel_id}")
+        auto_disable = bool(payload.auto_disable_failed) if payload else False
+        keys = [key for key in database.list_provider_keys(channel_id) if key.get("enabled")]
+
+        async def run(key_row: dict[str, Any]) -> dict[str, Any]:
+            secret = provider_hub.channel_secret(secret_box, key_row)
+            result = await provider_hub.probe_key(channel, secret)
+            _apply_probe_result(key_row, channel, result)
+            disabled = False
+            if auto_disable and not result.get("ok"):
+                database.update_provider_key(int(key_row["id"]), enabled=False)
+                disabled = True
+            return {
+                "key_id": key_row["id"],
+                "label": key_row["label"],
+                "masked": provider_hub.key_preview(secret_box, key_row),
+                "ok": bool(result.get("ok")),
+                "latency_ms": int(result.get("latency_ms") or 0),
+                "status_code": result.get("status_code"),
+                "error": result.get("error"),
+                "auto_disabled": disabled,
+            }
+
+        results = await asyncio.gather(*(run(key_row) for key_row in keys)) if keys else []
+        disabled_count = sum(1 for item in results if item["auto_disabled"])
+        database.audit("providers.keys_tested", actor="human", target=str(channel_id), detail={
+            "tested": len(results), "passed": sum(1 for item in results if item["ok"]),
+            "auto_disabled": disabled_count,
+        })
+        refreshed = database.get_provider_channel(channel_id)
+        return {
+            "channel_id": channel_id,
+            "tested": len(results),
+            "passed": sum(1 for item in results if item["ok"]),
+            "failed": sum(1 for item in results if not item["ok"]),
+            "auto_disabled": disabled_count,
+            "results": results,
+            "provider": provider_hub.public_channel(database, secret_box, refreshed),  # type: ignore[arg-type]
+        }
+
+    @app.post("/api/providers/{channel_id}/sync-models")
+    async def sync_provider_models(channel_id: int) -> dict[str, Any]:
+        channel = database.get_provider_channel(channel_id)
+        if channel is None:
+            raise HTTPException(status_code=404, detail=f"Provider channel not found: {channel_id}")
+        keys = [key for key in database.list_provider_keys(channel_id) if key.get("enabled")]
+        secret = provider_hub.channel_secret(secret_box, keys[0]) if keys else ""
+        if not secret:
+            env_name = provider_hub.ENV_KEY_BY_TYPE.get(channel["provider_type"], "")
+            secret = os.environ.get(env_name, "") if env_name else ""
+        result = await provider_hub.sync_channel_models(channel, secret=secret)
+        if result.get("ok") and channel["provider_type"] == "freellmapi" and capability_router is not None:
+            transport = getattr(capability_router, "transport", None)
+            if transport is not None and hasattr(transport, "models"):
+                transport.models = list(result.get("models") or [])  # type: ignore[attr-defined]
+                transport._models_loaded = True  # type: ignore[attr-defined]
+        database.audit("providers.models_synced", actor="human", target=str(channel_id), detail={
+            "ok": bool(result.get("ok")), "count": int(result.get("count") or 0),
+        })
+        return {"channel_id": channel_id, **result}
+
+    # ---------------------------------------------------- integrations hub API
+    def _skills_payload() -> dict[str, Any]:
+        skills = skills_store.list_skills(skills_root, skills_lock_path)
+        return {
+            "skills": skills,
+            "count": len(skills),
+            "skills_dir": ".agents/skills",
+            "lock_file": "skills-lock.json",
+            "lock_present": skills_lock_path.is_file(),
+        }
+
+    def _installed_apps() -> list[dict[str, Any]]:
+        apps: list[dict[str, Any]] = []
+        catalog = {item["id"]: item for item in connector_hub.connector_catalog(database)}
+        for current in database.list_app_connectors():
+            base = catalog.get(current["connector_id"], {})
+            config = _open_map(current.get("config"))
+            apps.append({
+                "id": current["connector_id"],
+                "name": current.get("name") or base.get("name") or current["connector_id"],
+                "category": current.get("category") or base.get("category") or "Custom",
+                "auth_type": current.get("auth_type") or base.get("auth_type") or "API Key",
+                "description": base.get("description") or "Custom app connector stored locally.",
+                "transport": base.get("transport") or "stdio",
+                "enabled": bool(current.get("enabled")),
+                "status": current.get("status") or "connected",
+                "config": connector_hub.mask_config(config),
+                "config_fields": sorted(config.keys()),
+                "connected_at": current.get("created_at"),
+                "updated_at": current.get("updated_at"),
+            })
+        return apps
+
+    def _integrations_summary() -> dict[str, Any]:
+        servers = [_public_mcp_server(item) for item in database.list_mcp_servers()]
+        skills = skills_store.list_skills(skills_root, skills_lock_path)
+        apps = _installed_apps()
+        extensions = connector_hub.scan_extensions(repo)
+        internal = InternalMCP(database)
+        internal_tools = internal.list_tools()
+        mcp_healthy = sum(1 for item in servers if item["health_status"] == "ok")
+        mcp_attention = sum(1 for item in servers if item["health_status"] in {"error", "unknown"})
+        return {
+            "mcp_servers": servers,
+            "skills": skills,
+            "apps": apps,
+            "extensions": extensions,
+            "roles": [
+                {"name": name, "display_name": role.display_name} for name, role in registry.roles.items()
+            ],
+            "internal": {
+                "server": internal.server_info,
+                "tools": internal_tools,
+                "tool_count": len(internal_tools),
+                "endpoints": {"streamable_http": "/mcp", "sse": "/sse", "messages": "/messages"},
+                "protocol_versions": list(SUPPORTED_PROTOCOL_VERSIONS),
+                "auth_required": bool(os.environ.get("FORGECORP_MCP_TOKEN")),
+            },
+            "stats": {
+                "mcp_servers": len(servers),
+                "mcp_tools": sum(item["tool_count"] for item in servers) + len(internal_tools),
+                "mcp_healthy": mcp_healthy,
+                "mcp_attention": mcp_attention,
+                "skills": len(skills),
+                "apps": len(apps),
+                "extensions": len(extensions),
+                "installed_total": len(servers) + len(skills) + len(apps),
+            },
+            "timestamp": iso(utcnow()),
+        }
+
+    @app.get("/api/integrations/summary")
+    async def integrations_summary() -> dict[str, Any]:
+        return _integrations_summary()
+
+    @app.get("/api/integrations/mcp")
+    async def list_mcp_servers() -> dict[str, Any]:
+        return {
+            "servers": [_public_mcp_server(item) for item in database.list_mcp_servers()],
+            "transports": list(connector_hub.TRANSPORTS),
+            "roles": [{"name": name, "display_name": role.display_name} for name, role in registry.roles.items()],
+            "extensions": connector_hub.scan_extensions(repo),
+        }
+
+    @app.post("/api/integrations/mcp/test")
+    async def test_mcp_config(payload: McpProbeRequest) -> dict[str, Any]:
+        if payload.transport not in connector_hub.TRANSPORTS:
+            raise HTTPException(status_code=400, detail=f"transport must be one of {list(connector_hub.TRANSPORTS)}")
+        if payload.transport == "stdio" and not (payload.command or "").strip():
+            raise HTTPException(status_code=400, detail="command is required for stdio transport")
+        if payload.transport in {"http", "sse"} and not (payload.url or "").startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail="http(s) url is required for this transport")
+        config = {
+            "name": payload.name,
+            "transport": payload.transport,
+            "command": (payload.command or "").strip(),
+            "args": [str(arg) for arg in payload.args],
+            "url": (payload.url or "").strip(),
+            "env": dict(payload.env),
+            "headers": dict(payload.headers),
+        }
+        return await connector_hub.probe_mcp(config)
+
+    @app.post("/api/integrations/mcp", status_code=201)
+    async def create_mcp_server(payload: McpServerCreate) -> dict[str, Any]:
+        name = payload.name.strip()[:80]
+        if not name:
+            raise HTTPException(status_code=400, detail="name must not be empty")
+        if payload.transport not in connector_hub.TRANSPORTS:
+            raise HTTPException(status_code=400, detail=f"transport must be one of {list(connector_hub.TRANSPORTS)}")
+        if payload.transport == "stdio" and not (payload.command or "").strip():
+            raise HTTPException(status_code=400, detail="command is required for stdio transport")
+        if payload.transport in {"http", "sse"} and not (payload.url or "").startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail="http(s) url is required for this transport")
+        if any(item["name"].lower() == name.lower() for item in database.list_mcp_servers()):
+            raise HTTPException(status_code=409, detail=f"MCP server already exists: {name}")
+        server = database.create_mcp_server(
+            name, payload.transport,
+            command=(payload.command or "").strip() or None,
+            args=[str(arg) for arg in payload.args],
+            url=(payload.url or "").strip() or None,
+            env=_seal_map(payload.env),
+            headers=_seal_map(payload.headers),
+            enabled=payload.enabled,
+        )
+        database.audit("integrations.mcp_created", actor="human", target=str(server["id"]),
+                       detail={"name": name, "transport": payload.transport})
+        return {"server": _public_mcp_server(server)}
+
+    @app.put("/api/integrations/mcp/{server_id}")
+    async def update_mcp_server(server_id: int, payload: McpServerUpdate) -> dict[str, Any]:
+        server = database.get_mcp_server(server_id)
+        if server is None:
+            raise HTTPException(status_code=404, detail=f"MCP server not found: {server_id}")
+        fields: dict[str, Any] = {}
+        if payload.name is not None:
+            name = payload.name.strip()[:80]
+            if not name:
+                raise HTTPException(status_code=400, detail="name must not be empty")
+            if any(item["id"] != server_id and item["name"].lower() == name.lower() for item in database.list_mcp_servers()):
+                raise HTTPException(status_code=409, detail=f"MCP server already exists: {name}")
+            fields["name"] = name
+        transport = payload.transport if payload.transport is not None else server["transport"]
+        if transport not in connector_hub.TRANSPORTS:
+            raise HTTPException(status_code=400, detail=f"transport must be one of {list(connector_hub.TRANSPORTS)}")
+        if payload.transport is not None:
+            fields["transport"] = transport
+        if payload.command is not None:
+            fields["command"] = payload.command.strip() or None
+        if payload.args is not None:
+            fields["args"] = [str(arg) for arg in payload.args]
+        if payload.url is not None:
+            url = payload.url.strip()
+            if transport in {"http", "sse"} and not url.startswith(("http://", "https://")):
+                raise HTTPException(status_code=400, detail="http(s) url is required for this transport")
+            fields["url"] = url or None
+        if payload.env is not None:
+            fields["env"] = _seal_map(payload.env)
+        if payload.headers is not None:
+            fields["headers"] = _seal_map(payload.headers)
+        if payload.enabled is not None:
+            fields["enabled"] = payload.enabled
+        updated = database.update_mcp_server(server_id, **fields)
+        database.audit("integrations.mcp_updated", actor="human", target=str(server_id), detail={"fields": sorted(fields)})
+        return {"server": _public_mcp_server(updated)}  # type: ignore[arg-type]
+
+    @app.delete("/api/integrations/mcp/{server_id}")
+    async def delete_mcp_server(server_id: int) -> dict[str, Any]:
+        if not database.delete_mcp_server(server_id):
+            raise HTTPException(status_code=404, detail=f"MCP server not found: {server_id}")
+        database.audit("integrations.mcp_deleted", actor="human", target=str(server_id))
+        return {"deleted": True, "id": server_id}
+
+    @app.post("/api/integrations/mcp/{server_id}/test")
+    async def test_mcp_server(server_id: int) -> dict[str, Any]:
+        server = database.get_mcp_server(server_id)
+        if server is None:
+            raise HTTPException(status_code=404, detail=f"MCP server not found: {server_id}")
+        probe = await connector_hub.probe_mcp(_mcp_probe_config(server))
+        fields: dict[str, Any] = {
+            "health_status": "ok" if probe.get("ok") else "error",
+            "last_error": probe.get("error"),
+            "last_tested_at": iso(utcnow()),
+        }
+        if probe.get("ok"):
+            fields["tools"] = probe.get("tools") or []
+        updated = database.update_mcp_server(server_id, **fields)
+        database.audit("integrations.mcp_tested", actor="human", target=str(server_id),
+                       detail={"ok": bool(probe.get("ok")), "tools": len(probe.get("tools") or [])})
+        return {"server": _public_mcp_server(updated), "probe": probe}  # type: ignore[arg-type]
+
+    @app.put("/api/integrations/mcp/{server_id}/permissions")
+    async def update_mcp_permissions(server_id: int, payload: McpPermissionsUpdate) -> dict[str, Any]:
+        server = database.get_mcp_server(server_id)
+        if server is None:
+            raise HTTPException(status_code=404, detail=f"MCP server not found: {server_id}")
+        for role, access in payload.permissions.items():
+            if role not in registry.roles:
+                raise HTTPException(status_code=400, detail=f"Unknown role: {role}")
+            if access not in {"none", "read", "write"}:
+                raise HTTPException(status_code=400, detail=f"access must be none, read, or write (got {access})")
+        if not payload.permissions:
+            raise HTTPException(status_code=400, detail="no permissions provided")
+        saved = database.set_mcp_permissions(server_id, payload.permissions)
+        database.audit("integrations.mcp_permissions_updated", actor="human", target=str(server_id),
+                       detail={"roles": sorted(payload.permissions)})
+        merged = {name: "read" for name in registry.roles}
+        merged.update({role: access for role, access in saved.items() if role in registry.roles})
+        return {"server_id": server_id, "permissions": merged}
+
+    @app.get("/api/integrations/mcp/tools/search")
+    async def search_mcp_tools(q: str = "", server_id: int | None = None, limit: int = 8) -> dict[str, Any]:
+        servers = list(database.list_mcp_servers())
+        internal = InternalMCP(database)
+        servers.append({
+            "id": 0,
+            "name": "forgecorp-internal",
+            "transport": "http",
+            "enabled": True,
+            "tools": internal.list_tools(),
+        })
+        return connector_hub.search_tools(servers, q, server_id=server_id, limit=limit)
+
+    @app.get("/api/integrations/skills")
+    async def list_skills_endpoint() -> dict[str, Any]:
+        return _skills_payload()
+
+    @app.post("/api/integrations/skills/upload", status_code=201)
+    async def upload_skill(payload: SkillUploadRequest) -> dict[str, Any]:
+        try:
+            data = base64.b64decode(payload.content_base64 or "", validate=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="content_base64 is not valid base64") from exc
+        if len(data) > skills_store.MAX_ZIP_BYTES:
+            raise HTTPException(status_code=400, detail="upload is too large")
+        try:
+            markdown = skills_store.skill_upload_from_bytes(payload.filename or "SKILL.md", data)
+            skill = skills_store.install_skill(
+                skills_root, skills_lock_path, markdown, source=f"upload:{payload.filename or 'SKILL.md'}"
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        database.audit("integrations.skill_uploaded", actor="human", target=skill["slug"],
+                       detail={"sha256": skill["sha256"][:16]})
+        return {"skill": {key: value for key, value in skill.items() if key != "directory"}}
+
+    @app.post("/api/integrations/skills/install", status_code=201)
+    async def install_skill_endpoint(payload: SkillInstallRequest) -> dict[str, Any]:
+        try:
+            markdown, origin = await asyncio.to_thread(skills_store.fetch_skill_markdown, payload.source.strip())
+            skill = skills_store.install_skill(
+                skills_root, skills_lock_path, markdown, source=origin, agents=payload.agents,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001 - network failures become 502
+            raise HTTPException(status_code=502, detail=f"Skill fetch failed: {exc}") from exc
+        database.audit("integrations.skill_installed", actor="human", target=skill["slug"],
+                       detail={"sha256": skill["sha256"][:16], "source": origin[:120]})
+        return {"skill": {key: value for key, value in skill.items() if key != "directory"}, "origin": origin}
+
+    @app.post("/api/integrations/skills/{name}/update")
+    async def update_skill_endpoint(name: str) -> dict[str, Any]:
+        try:
+            slug = skills_store._safe_slug(name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        lock = skills_store.load_lock(skills_lock_path)
+        entry = (lock.get("skills") or {}).get(slug)
+        if not entry:
+            raise HTTPException(status_code=404, detail=f"Skill not tracked in lock file: {slug}")
+        source = str(entry.get("source") or "")
+        if not source.startswith(("http://", "https://", "git@")) and "/" not in source:
+            raise HTTPException(status_code=400, detail="Skill has no remote source to update from")
+        try:
+            markdown, origin = await asyncio.to_thread(skills_store.fetch_skill_markdown, source)
+            skill = skills_store.install_skill(
+                skills_root, skills_lock_path, markdown, source=origin, agents=entry.get("installed_agents"),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=f"Skill update failed: {exc}") from exc
+        database.audit("integrations.skill_updated", actor="human", target=skill["slug"],
+                       detail={"sha256": skill["sha256"][:16]})
+        return {"skill": {key: value for key, value in skill.items() if key != "directory"}, "origin": origin}
+
+    @app.delete("/api/integrations/skills/{name}")
+    async def delete_skill_endpoint(name: str) -> dict[str, Any]:
+        try:
+            removed = skills_store.remove_skill(skills_root, skills_lock_path, name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not removed:
+            raise HTTPException(status_code=404, detail=f"Skill not found: {name}")
+        database.audit("integrations.skill_removed", actor="human", target=name)
+        return {"deleted": True, "name": name}
+
+    @app.get("/api/integrations/catalog")
+    async def integrations_catalog() -> dict[str, Any]:
+        return {
+            "connectors": connector_hub.connector_catalog(database),
+            "extensions": connector_hub.scan_extensions(repo),
+            "auth_types": ["API Key", "OAuth", "Local stdio", "None"],
+            "transports": list(connector_hub.TRANSPORTS),
+        }
+
+    @app.post("/api/integrations/catalog/{connector_id}/connect")
+    async def connect_app(connector_id: str, payload: ConnectorConnect) -> dict[str, Any]:
+        clean_id = "".join(ch for ch in connector_id if ch.isalnum() or ch in "-_")
+        if not clean_id or clean_id != connector_id:
+            raise HTTPException(status_code=400, detail="invalid connector id")
+        preset = next((item for item in connector_hub.CONNECTOR_CATALOG if item["id"] == clean_id), None)
+        if preset is None:
+            raise HTTPException(status_code=404, detail=f"Unknown connector: {clean_id}")
+        config = {str(key): str(value) for key, value in payload.config.items() if str(value).strip()}
+        sealed = _seal_map(config)
+        saved = database.upsert_app_connector(
+            clean_id, preset["name"], category=preset["category"], auth_type=preset["auth_type"],
+            status="connected", enabled=payload.enabled, config=sealed,
+        )
+        database.audit("integrations.app_connected", actor="human", target=clean_id,
+                       detail={"keys": sorted(config.keys())})
+        return {
+            "connector": {
+                "id": saved["connector_id"],
+                "name": saved["name"],
+                "enabled": saved["enabled"],
+                "status": saved["status"],
+                "config": connector_hub.mask_config(config),
+                "config_fields": sorted(config.keys()),
+            }
+        }
+
+    @app.patch("/api/integrations/catalog/{connector_id}")
+    async def patch_app(connector_id: str, payload: ConnectorPatch) -> dict[str, Any]:
+        current = database.get_app_connector(connector_id)
+        if current is None:
+            raise HTTPException(status_code=404, detail=f"Connector not installed: {connector_id}")
+        saved = database.upsert_app_connector(
+            connector_id, current["name"], category=current.get("category", "general"),
+            auth_type=current.get("auth_type", "none"), status=current.get("status", "connected"),
+            enabled=payload.enabled, config=current.get("config") or {},
+        )
+        database.audit("integrations.app_updated", actor="human", target=connector_id,
+                       detail={"enabled": payload.enabled})
+        return {"connector": {"id": saved["connector_id"], "name": saved["name"], "enabled": saved["enabled"], "status": saved["status"]}}
+
+    @app.delete("/api/integrations/catalog/{connector_id}")
+    async def disconnect_app(connector_id: str) -> dict[str, Any]:
+        if not database.delete_app_connector(connector_id):
+            raise HTTPException(status_code=404, detail=f"Connector not installed: {connector_id}")
+        database.audit("integrations.app_disconnected", actor="human", target=connector_id)
+        return {"deleted": True, "id": connector_id}
 
     # ------------------------------------------------------------ WebSockets
     @app.websocket("/ws/events")

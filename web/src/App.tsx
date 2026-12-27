@@ -55,7 +55,8 @@ import { Conversation } from "./components/Conversation";
 import { BoardroomStage } from "./components/BoardroomStage";
 import { BoardView } from "./components/BoardView";
 import { WorktreesView } from "./components/WorktreesView";
-import { McpView } from "./components/McpView";
+import { ProvidersView } from "./components/ProvidersView";
+import { IntegrationsView } from "./components/IntegrationsView";
 import { TopTabs } from "./components/TopTabs";
 import { LeftRail } from "./components/LeftRail";
 import { RightDrawer } from "./components/RightDrawer";
@@ -1391,7 +1392,8 @@ export default function App() {
                   />
                 )}
                 {view === "worktrees" && <WorktreesView />}
-                {view === "mcp" && <McpView />}
+                {view === "providers" && <ProvidersView />}
+                {view === "integrations" && <IntegrationsView />}
               </motion.div>
             )}
           </div>

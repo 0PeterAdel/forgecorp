@@ -542,9 +542,29 @@ def approve_meeting(db: Database, card_id: str, approver: str = "human") -> dict
     if not db.decide_approval_card(card_id, "approved", approver):
         return {"card_id": card_id, "status": "approved", "already_decided": True, "created_tasks": [], "plan": plan}
     created: list[str] = []
+    id_map: dict[str, str] = {}
+    plan_suffix = plan["plan_id"].split("-", 1)[-1][:8]
     for index, task in enumerate(plan["tasks"]):
+        original_id = str(task["task_id"])
+        target_id = original_id
+        try:
+            db.get_task(target_id)
+        except KeyError:
+            pass
+        else:
+            candidate = f"{original_id}-{plan_suffix}"
+            counter = 2
+            while True:
+                try:
+                    db.get_task(candidate)
+                except KeyError:
+                    break
+                candidate = f"{original_id}-{plan_suffix}-{counter}"
+                counter += 1
+            target_id = candidate
+        id_map[original_id] = target_id
         db.add_task(
-            task["task_id"],
+            target_id,
             task["title"],
             task["goal"],
             role=task["role"],
@@ -555,10 +575,11 @@ def approve_meeting(db: Database, card_id: str, approver: str = "human") -> dict
             branch=task["branch"],
             status="ready",
         )
-        created.append(task["task_id"])
+        created.append(target_id)
     for task in plan["tasks"]:
+        mapped_task_id = id_map[str(task["task_id"])]
         for dependency in task.get("depends_on", []):
-            db.add_dependency(task["task_id"], dependency)
+            db.add_dependency(mapped_task_id, id_map.get(dependency, dependency))
     db.refresh_blocked_tasks()
     db.audit(
         "meeting.approved",

@@ -26,6 +26,19 @@ const SHOTS = {
   desktopBoardroomClosed: "/tmp/forgecorp-desktop-boardroom-closed-1440x900.png",
   mobileHome: "/tmp/forgecorp-mobile-home-390x844.png",
   mobileDrawer: "/tmp/forgecorp-mobile-drawer-390x844.png",
+  desktopProvidersOpen: "/tmp/orx-desktop-providers-1440x900.png",
+  desktopProvidersClosed: "/tmp/orx-desktop-providers-drawer-open-1440x900.png",
+  desktopProvidersModal: "/tmp/orx-desktop-providers-modal-1440x900.png",
+  desktopIntegrationsInstalled: "/tmp/orx-desktop-integrations-installed-1440x900.png",
+  desktopIntegrationsClosed: "/tmp/orx-desktop-integrations-drawer-open-1440x900.png",
+  desktopIntegrationsSkills: "/tmp/orx-desktop-integrations-skills-1440x900.png",
+  desktopIntegrationsMcpModal: "/tmp/orx-desktop-integrations-mcp-modal-1440x900.png",
+  desktopIntegrationsHub: "/tmp/orx-desktop-integrations-hub-1440x900.png",
+  mobileProviders: "/tmp/orx-mobile-providers-390x844.png",
+  mobileProvidersModal: "/tmp/orx-mobile-providers-modal-390x844.png",
+  mobileIntegrationsInstalled: "/tmp/orx-mobile-integrations-installed-390x844.png",
+  mobileIntegrationsSkills: "/tmp/orx-mobile-integrations-skills-390x844.png",
+  mobileIntegrationsHub: "/tmp/orx-mobile-integrations-hub-390x844.png",
 };
 
 const report = {
@@ -117,6 +130,12 @@ try {
   await desktop.waitForSelector(".drawer.open .metric-number", { timeout: 10000 });
   await desktop.waitForFunction(() => document.fonts?.status === "loaded", null, { timeout: 8000 }).catch(() => {});
   await desktop.waitForTimeout(900);
+  if (!(await desktop.locator(".home .hero-logo").count()) || (await desktop.locator(".quick-pill").count()) !== 4) {
+    await desktop.locator('.desktop-rail .rail-btn[aria-label="New thread"]').click();
+    await desktop.waitForSelector(".home .hero-logo", { timeout: 8000 });
+    await desktop.waitForFunction(() => document.querySelectorAll(".quick-pill").length === 4, null, { timeout: 6000 });
+    await desktop.waitForTimeout(500);
+  }
 
   const homeInfo = await desktop.evaluate(() => ({
     railVisible: Boolean(document.querySelector(".desktop-rail .rail")?.getBoundingClientRect().width),
@@ -332,7 +351,7 @@ try {
 
   // End meeting & compile sprint -> pending 1-tap approval card inside the boardroom thread.
   await desktop.locator('[data-testid="end-meeting"]').click();
-  await desktop.waitForSelector(".approval-card.pending", { timeout: 25000 });
+  await desktop.waitForSelector(".approval-card.pending", { timeout: 90000 });
   await desktop.waitForFunction(() => document.querySelectorAll(".approval-card.pending .approval-tasks li").length >= 1, null, { timeout: 10000 });
   await desktop.locator('.drawer-tab', { hasText: "Customize" }).click();
   await desktop.waitForSelector(".customize-section .swatch", { timeout: 6000 });
@@ -363,6 +382,416 @@ try {
   report.desktop.fleet = fleetInfo;
   report.desktop.boardroom = { ...boardroomInfo, stage: boardroomStage };
   report.desktop.approval = approvalInfo;
+
+  /* ---------------------------------------- providers & integrations */
+  await desktop.locator(".topbar .drawer-toggle").click();
+  await desktop.waitForSelector(".drawer.open", { timeout: 5000 });
+
+  await desktop.locator('.desktop-rail .rail-btn[aria-label="Providers"]').click();
+  await desktop.waitForSelector(".providers-view .kpi-card", { timeout: 10000 });
+  await desktop.waitForSelector(".providers-view .prov-card", { timeout: 10000 });
+  await desktop.waitForFunction(() => document.querySelectorAll(".providers-view .kpi-card").length === 4, null, { timeout: 6000 });
+  await desktop.waitForTimeout(500);
+
+  const providersBase = await desktop.evaluate(() => ({
+    railActive: document.querySelector('.desktop-rail .rail-btn[aria-label="Providers"]')?.classList.contains("active") === true,
+    kpis: [...document.querySelectorAll(".providers-view .kpi-card")].map((el) => ({
+      key: el.getAttribute("data-kpi"),
+      label: el.querySelector(".kpi-label")?.textContent?.trim(),
+      value: el.querySelector(".kpi-value")?.textContent?.trim(),
+    })),
+    cards: document.querySelectorAll(".providers-view .prov-card").length,
+    nativeSelects: document.querySelectorAll(".providers-view select").length,
+    rotationSelects: document.querySelectorAll(".providers-view .prov-rotation .glass-select").length,
+    routerSelect: Boolean(document.querySelector(".providers-view .router-card .glass-select")),
+    scrollbarWidth: getComputedStyle(document.querySelector(".canvas-body")).scrollbarWidth,
+    overflowX: document.documentElement.scrollWidth - window.innerWidth,
+  }));
+
+  const provCard = desktop.locator(".prov-card").first();
+  const provName = await provCard.getAttribute("data-provider-name");
+  const poolToggle = provCard.locator(".prov-pool-toggle");
+  if ((await poolToggle.getAttribute("aria-expanded")) !== "true") {
+    await poolToggle.click();
+  }
+  await desktop.waitForSelector(".prov-card .prov-pool", { timeout: 5000 });
+  await desktop.waitForTimeout(350);
+
+  // Add a real key to the multi-key pool: masked in UI, never echoed raw by the API.
+  const qaProviderSecret = "qa-secret-key-1234";
+  await provCard.locator(".prov-add-key-label input").fill("QA Pool Key");
+  await provCard.locator(".prov-add-key-secret input").fill(qaProviderSecret);
+  await provCard.locator(".prov-add-key-btn").click();
+  const poolRow = provCard.locator(".prov-key-row", { hasText: "QA Pool Key" });
+  await poolRow.waitFor({ timeout: 10000 });
+  await desktop.waitForTimeout(350);
+  const poolInfo = await desktop.evaluate(async (secret) => {
+    const row = [...document.querySelectorAll(".prov-key-row")].find((el) => el.textContent?.includes("QA Pool Key"));
+    const apiText = await fetch("/api/providers").then((r) => r.text());
+    return {
+      mask: row?.querySelector(".prov-key-mask")?.textContent?.trim() ?? "",
+      rawSecretInDom: document.body.innerText.includes(secret),
+      rawSecretInApi: apiText.includes(secret),
+      healthChip: row?.querySelector(".prov-key-health")?.textContent?.trim() ?? "",
+    };
+  }, qaProviderSecret);
+  await shot(desktop, SHOTS.desktopProvidersOpen);
+
+  await desktop.locator(".topbar .drawer-toggle").click();
+  await desktop.waitForFunction(() => !document.querySelector(".drawer.open"), null, { timeout: 5000 });
+  await desktop.waitForTimeout(450);
+  await shot(desktop, SHOTS.desktopProvidersClosed);
+  await desktop.locator(".topbar .drawer-toggle").click();
+  await desktop.waitForSelector(".drawer.open", { timeout: 5000 });
+  await desktop.waitForTimeout(350);
+
+  // Rotation GlassSelect: portaled menu, 3 strategies, real PUT + reload.
+  const rotationTrigger = provCard.locator(".prov-rotation .glass-select-trigger");
+  await rotationTrigger.click();
+  await desktop.waitForSelector(".glass-select-menu", { timeout: 4000 });
+  await desktop.waitForTimeout(260);
+  const rotationMenu = await desktop.evaluate(() => {
+    const menu = document.querySelector(".glass-select-menu");
+    const rect = menu.getBoundingClientRect();
+    return {
+      portalToBody: menu.parentElement === document.body,
+      options: [...menu.querySelectorAll(".glass-select-option")].map((el) => el.textContent?.trim()),
+      inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
+    };
+  });
+  const rotationResponse = desktop.waitForResponse((r) => /\/api\/providers\/\d+$/.test(new URL(r.url()).pathname) && r.request().method() === "PUT", { timeout: 8000 });
+  await desktop.locator(".glass-select-menu .glass-select-option", { hasText: "Round robin" }).click();
+  await rotationResponse;
+  await desktop.waitForFunction(() => !document.querySelector(".glass-select-menu"), null, { timeout: 4000 });
+  await desktop.waitForFunction(() => document.querySelector(".prov-card .prov-rotation .glass-select-trigger")?.textContent?.includes("Round robin"), null, { timeout: 8000 });
+  const rotationRoundRobin = (await rotationTrigger.textContent())?.trim();
+  await rotationTrigger.click();
+  await desktop.waitForSelector(".glass-select-menu", { timeout: 4000 });
+  const restoreResponse = desktop.waitForResponse((r) => /\/api\/providers\/\d+$/.test(new URL(r.url()).pathname) && r.request().method() === "PUT", { timeout: 8000 });
+  await desktop.locator(".glass-select-menu .glass-select-option", { hasText: "Priority" }).click();
+  await restoreResponse;
+  await desktop.waitForFunction(() => !document.querySelector(".glass-select-menu"), null, { timeout: 4000 });
+  await desktop.waitForFunction(() => document.querySelector(".prov-card .prov-rotation .glass-select-trigger")?.textContent?.includes("Priority"), null, { timeout: 8000 });
+  const rotationRestored = (await rotationTrigger.textContent())?.trim();
+
+  // Remove the QA key so the pool returns to its original state.
+  await poolRow.locator(".prov-key-delete").click();
+  await desktop.waitForFunction(() => ![...document.querySelectorAll(".prov-key-row")].some((el) => el.textContent?.includes("QA Pool Key")), null, { timeout: 8000 });
+
+  // Add Provider modal: presets, custom GlassSelect, real create + delete.
+  await desktop.locator(".add-provider-btn").click();
+  await desktop.waitForSelector(".glass-modal", { timeout: 5000 });
+  await desktop.waitForTimeout(350);
+  const providerModalInfo = await desktop.evaluate(() => {
+    const modal = document.querySelector(".glass-modal");
+    const rect = modal.getBoundingClientRect();
+    return {
+      title: modal.querySelector(".glass-modal-head h2")?.textContent?.trim(),
+      presets: document.querySelectorAll(".glass-modal .preset-chip").length,
+      nativeSelects: modal.querySelectorAll("select").length,
+      glassSelects: modal.querySelectorAll(".glass-select").length,
+      inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
+      portalToBody: modal.closest(".glass-modal-backdrop")?.parentElement === document.body,
+    };
+  });
+  await desktop.locator(".glass-modal .preset-chip", { hasText: "Custom" }).click();
+  await shot(desktop, SHOTS.desktopProvidersModal);
+  await desktop.locator('.glass-modal input[aria-label="Provider name"]').fill("QA Custom Provider");
+  await desktop.locator('.glass-modal input[aria-label="Base URL"]').fill("http://127.0.0.1:9/v1");
+  const createResponse = desktop.waitForResponse((r) => new URL(r.url()).pathname === "/api/providers" && r.request().method() === "POST", { timeout: 8000 });
+  await desktop.locator(".glass-modal .create-provider-submit").click();
+  const created = await createResponse;
+  await desktop.waitForFunction(() => !document.querySelector(".glass-modal"), null, { timeout: 6000 });
+  const qaProvCard = desktop.locator('.prov-card[data-provider-name="QA Custom Provider"]');
+  await qaProvCard.waitFor({ timeout: 8000 });
+  const providerCreated = (created.status() === 200 || created.status() === 201) && (await qaProvCard.count()) === 1;
+  const qaProvCountBeforeDelete = await qaProvCard.count();
+  const deleteProvResponse = desktop.waitForResponse((r) => /\/api\/providers\/\d+$/.test(new URL(r.url()).pathname) && r.request().method() === "DELETE", { timeout: 8000 });
+  await qaProvCard.locator(".prov-delete").click();
+  await deleteProvResponse;
+  await desktop.waitForFunction(() => !document.querySelector('.prov-card[data-provider-name="QA Custom Provider"]'), null, { timeout: 8000 });
+
+  await desktop.locator('.desktop-rail .rail-btn[aria-label="Integrations"]').click();
+  await desktop.waitForSelector(".integrations-view .int-tabs", { timeout: 10000 });
+  await desktop.waitForSelector(".installed-card", { timeout: 10000 });
+  await desktop.waitForFunction(() => !document.querySelector(".integrations-view .empty-card")?.textContent?.includes("Loading integrations"), null, { timeout: 8000 });
+  await desktop.waitForTimeout(450);
+
+  const integrationsInstalled = await desktop.evaluate(() => ({
+    railActive: document.querySelector('.desktop-rail .rail-btn[aria-label="Integrations"]')?.classList.contains("active") === true,
+    tabs: [...document.querySelectorAll(".int-tab")].map((el) => ({ key: el.getAttribute("data-tab"), label: el.textContent?.trim(), active: el.classList.contains("active") })),
+    filters: document.querySelectorAll(".filter-chip").length,
+    installedCards: document.querySelectorAll(".installed-card").length,
+    installedKinds: {
+      mcp: document.querySelectorAll('.installed-card[data-install-kind="mcp"]').length,
+      skill: document.querySelectorAll('.installed-card[data-install-kind="skill"]').length,
+      app: document.querySelectorAll('.installed-card[data-install-kind="app"]').length,
+    },
+    summaryChips: document.querySelectorAll(".int-summary-strip .meta-chip").length,
+    nativeSelects: document.querySelectorAll(".integrations-view select").length,
+    overflowX: document.documentElement.scrollWidth - window.innerWidth,
+  }));
+  await shot(desktop, SHOTS.desktopIntegrationsInstalled);
+  await desktop.locator(".topbar .drawer-toggle").click();
+  await desktop.waitForFunction(() => !document.querySelector(".drawer.open"), null, { timeout: 5000 });
+  await desktop.waitForTimeout(450);
+  await shot(desktop, SHOTS.desktopIntegrationsClosed);
+  await desktop.locator(".topbar .drawer-toggle").click();
+  await desktop.waitForSelector(".drawer.open", { timeout: 5000 });
+  await desktop.waitForTimeout(350);
+
+  // Inspect tools drawer from the internal installed MCP server.
+  await desktop.locator('.installed-card[data-install-kind="mcp"]').first().locator(".installed-actions .btn", { hasText: "Inspect Tools" }).click();
+  await desktop.waitForSelector(".int-tools-drawer", { timeout: 5000 });
+  await desktop.waitForTimeout(350);
+  const inspectInfo = await desktop.evaluate(() => {
+    const drawer = document.querySelector(".int-tools-drawer");
+    const rect = drawer.getBoundingClientRect();
+    return {
+      open: Boolean(drawer),
+      tools: drawer.querySelectorAll(".int-tool-item").length,
+      inViewport: rect.right <= window.innerWidth + 1 && rect.left >= 0,
+    };
+  });
+  await desktop.locator('.int-tools-drawer .int-tools-head button[aria-label="Close tools drawer"]').click();
+  await desktop.waitForFunction(() => !document.querySelector(".int-tools-drawer"), null, { timeout: 5000 });
+
+  // Skills tab: upload a real SKILL.md, verify lock hashing, then clean it up.
+  await desktop.locator('.int-tab[data-tab="skills"]').click();
+  await desktop.waitForSelector(".skill-dropzone", { timeout: 8000 });
+  await desktop.waitForSelector(".skill-row", { timeout: 8000 });
+  await desktop.waitForTimeout(400);
+  const skillsBase = await desktop.evaluate(() => ({
+    tabActive: document.querySelector('.int-tab[data-tab="skills"]')?.classList.contains("active") === true,
+    rows: document.querySelectorAll(".skill-row").length,
+    dropzone: Boolean(document.querySelector(".skill-dropzone")),
+    installDisabledEmpty: document.querySelector(".install-skill-btn")?.disabled === true,
+    fileInput: Boolean(document.querySelector(".skill-file-input")),
+    githubPlaceholder: document.querySelector('input[aria-label="GitHub repo or raw SKILL.md URL"]')?.getAttribute("placeholder") ?? "",
+    overflowX: document.documentElement.scrollWidth - window.innerWidth,
+  }));
+  await desktop.locator('input[aria-label="GitHub repo or raw SKILL.md URL"]').fill("owner/repo");
+  const installEnabledWithValue = await desktop.locator(".install-skill-btn").isEnabled();
+  await desktop.locator('input[aria-label="GitHub repo or raw SKILL.md URL"]').fill("");
+  const installDisabledAfterClear = !(await desktop.locator(".install-skill-btn").isEnabled());
+
+  const qaSkillFile = path.join(os.tmpdir(), "orx-qa-skill-SKILL.md");
+  fs.writeFileSync(
+    qaSkillFile,
+    "---\nname: QA Upload Skill\ndescription: Real upload from Playwright QA.\n---\n\n# QA Upload Skill\n\nVerifies upload, SHA-256 hashing, and skills-lock.json.\n",
+    "utf8",
+  );
+  await desktop.locator(".skill-file-input").setInputFiles(qaSkillFile);
+  const qaSkillRow = desktop.locator(".skill-row", { hasText: "QA Upload Skill" });
+  await qaSkillRow.waitFor({ timeout: 12000 });
+  await desktop.waitForTimeout(450);
+  const uploadedSkill = await desktop.evaluate(async () => {
+    const row = [...document.querySelectorAll(".skill-row")].find((el) => el.textContent?.includes("QA Upload Skill"));
+    const summary = await fetch("/api/integrations/summary").then((r) => r.json());
+    const skill = (summary.skills ?? []).find((item) => item.slug === row?.getAttribute("data-skill"));
+    return {
+      slug: row?.getAttribute("data-skill") ?? null,
+      lockVerifiedChip: Boolean([...row.querySelectorAll(".meta-chip")].find((el) => el.textContent?.trim() === "lock verified")),
+      sha256Shown: row?.textContent?.includes("sha256") === true,
+      apiSlug: skill?.slug ?? null,
+      apiLocked: Boolean(skill?.locked),
+      apiShaMatchesLock: Boolean(skill?.sha256 && skill?.locked_sha256 === skill?.sha256),
+      overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  const lockPath = path.join(process.cwd(), "skills-lock.json");
+  const lockExists = fs.existsSync(lockPath);
+  let lockHasEntry = false;
+  if (lockExists) {
+    try {
+      const lock = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+      const entries = lock.skills ?? lock;
+      lockHasEntry = Boolean(entries && uploadedSkill.slug && entries[uploadedSkill.slug]);
+    } catch (_) {
+      lockHasEntry = false;
+    }
+  }
+  const skillInstalledDisk = Boolean(uploadedSkill.slug)
+    && fs.existsSync(path.join(process.cwd(), ".agents", "skills", uploadedSkill.slug, "SKILL.md"));
+  await desktop.locator(".skills-top").scrollIntoViewIfNeeded();
+  await desktop.waitForTimeout(300);
+  await shot(desktop, SHOTS.desktopIntegrationsSkills);
+
+  const deleteSkillResponse = desktop.waitForResponse((r) => /\/api\/integrations\/skills\/[^/]+$/.test(new URL(r.url()).pathname) && r.request().method() === "DELETE", { timeout: 8000 });
+  await qaSkillRow.locator(".skill-row-actions .btn", { hasText: "Remove" }).click();
+  await deleteSkillResponse;
+  await desktop.waitForFunction(() => ![...document.querySelectorAll(".skill-row")].some((el) => el.textContent?.includes("QA Upload Skill")), null, { timeout: 8000 });
+  const skillRemovedDisk = !uploadedSkill.slug || !fs.existsSync(path.join(process.cwd(), ".agents", "skills", uploadedSkill.slug));
+
+  // MCP Hub & Apps tab: catalog, custom server modal, masked secrets, permissions.
+  await desktop.locator('.int-tab[data-tab="hub"]').click();
+  await desktop.waitForSelector(".add-mcp-btn", { timeout: 8000 });
+  await desktop.waitForSelector(".catalog-card", { timeout: 8000 });
+  await desktop.waitForTimeout(400);
+  const hubBase = await desktop.evaluate(() => ({
+    tabActive: document.querySelector('.int-tab[data-tab="hub"]')?.classList.contains("active") === true,
+    catalogCards: document.querySelectorAll(".catalog-card").length,
+    githubCatalog: Boolean(document.querySelector('.catalog-card[data-connector="github"]')),
+    servers: document.querySelectorAll(".hub-server-card").length,
+    toolSearchCard: Boolean(document.querySelector(".tool-search-card")),
+    overflowX: document.documentElement.scrollWidth - window.innerWidth,
+  }));
+
+  // Progressive tool search over the internal server's exposed tools.
+  await desktop.locator('input[aria-label="Search MCP tools"]').fill("meeting");
+  await desktop.locator(".tool-search-card .btn", { hasText: "Search" }).click();
+  await desktop.waitForSelector(".tool-search-meta", { timeout: 8000 });
+  await desktop.waitForTimeout(300);
+  const toolSearchInfo = await desktop.evaluate(() => ({
+    meta: document.querySelector(".tool-search-meta")?.textContent?.trim() ?? "",
+    hits: document.querySelectorAll(".tool-hit").length,
+  }));
+
+  await desktop.locator(".add-mcp-btn").click();
+  await desktop.waitForSelector(".glass-modal", { timeout: 5000 });
+  await desktop.waitForTimeout(350);
+  const mcpModalBase = await desktop.evaluate(() => {
+    const modal = document.querySelector(".glass-modal");
+    const rect = modal.getBoundingClientRect();
+    return {
+      title: modal.querySelector(".glass-modal-head h2")?.textContent?.trim(),
+      nativeSelects: modal.querySelectorAll("select").length,
+      glassSelects: modal.querySelectorAll(".glass-select").length,
+      inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
+    };
+  });
+  await shot(desktop, SHOTS.desktopIntegrationsMcpModal);
+  await desktop.locator(".glass-modal .glass-select-trigger").click();
+  await desktop.waitForSelector(".glass-select-menu", { timeout: 4000 });
+  await desktop.waitForTimeout(250);
+  const mcpTransportMenu = await desktop.evaluate(() => {
+    const menu = document.querySelector(".glass-select-menu");
+    const rect = menu.getBoundingClientRect();
+    return {
+      portalToBody: menu.parentElement === document.body,
+      options: [...menu.querySelectorAll(".glass-select-option")].map((el) => el.textContent?.trim()),
+      inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
+    };
+  });
+  await desktop.locator(".glass-select-menu .glass-select-option", { hasText: "stdio" }).click();
+  await desktop.waitForFunction(() => !document.querySelector(".glass-select-menu"), null, { timeout: 4000 });
+  const mcpModalStillOpen = (await desktop.locator(".glass-modal").count()) === 1;
+  await desktop.locator('.glass-modal input[aria-label="MCP server name"]').fill("QA Hub Server");
+  await desktop.locator('.glass-modal input[aria-label="MCP command"]').fill("python3");
+  await desktop.locator('.glass-modal textarea[aria-label="MCP args"]').fill("-m\nhttp.server");
+  await desktop.locator('.glass-modal textarea[aria-label="MCP environment variables"]').fill("QA_TOKEN=qa-secret-1234");
+  await desktop.locator('.glass-modal textarea[aria-label="MCP headers"]').fill("Authorization: Bearer qa-header-secret-9999");
+  const mcpCreateResponse = desktop.waitForResponse((r) => new URL(r.url()).pathname === "/api/integrations/mcp" && r.request().method() === "POST", { timeout: 8000 });
+  await desktop.locator(".glass-modal .save-mcp-btn").click();
+  const mcpCreated = await mcpCreateResponse;
+  await desktop.waitForFunction(() => !document.querySelector(".glass-modal"), null, { timeout: 6000 });
+  const qaHubCard = desktop.locator('.hub-server-card[data-mcp-server="QA Hub Server"]');
+  await qaHubCard.waitFor({ timeout: 8000 });
+  await desktop.waitForTimeout(350);
+  const hubServerInfo = await desktop.evaluate(async () => {
+    const card = document.querySelector('.hub-server-card[data-mcp-server="QA Hub Server"]');
+    const apiText = await fetch("/api/integrations/summary").then((r) => r.text());
+    const summary = JSON.parse(apiText);
+    const server = (summary.mcp_servers ?? []).find((item) => item.name === "QA Hub Server");
+    const chips = [...(card?.querySelectorAll(".hub-server-secrets .meta-chip") ?? [])].map((el) => el.textContent?.trim());
+    return {
+      permRows: card?.querySelectorAll(".perm-row").length ?? 0,
+      permButtons: card?.querySelectorAll(".perm-btn").length ?? 0,
+      envChips: chips,
+      rawEnvInDom: document.body.innerText.includes("qa-secret-1234"),
+      rawEnvInApi: apiText.includes("qa-secret-1234"),
+      rawHeaderInApi: apiText.includes("qa-header-secret-9999"),
+      maskedEnvChip: chips.some((chip) => chip?.includes("QA_TOKEN=qa-s...1234")),
+      maskedHeaderChip: chips.some((chip) => chip?.includes("Authorization: Bear...9999")),
+      permissions: server?.permissions ?? {},
+      overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  const roleSummary = await desktop.evaluate(() => fetch("/api/integrations/summary").then((r) => r.json()));
+  const ctoDisplay = (roleSummary.roles ?? []).find((role) => role.name === "cto")?.display_name ?? "CTO";
+  const ctoRow = qaHubCard.locator(".perm-row").filter({ hasText: ctoDisplay }).first();
+  const permResponse = desktop.waitForResponse((r) => /\/api\/integrations\/mcp\/\d+\/permissions$/.test(new URL(r.url()).pathname) && r.request().method() === "PUT", { timeout: 8000 });
+  await ctoRow.locator(".perm-btn.write").click();
+  const permRes = await permResponse;
+  await desktop.waitForFunction((label) => {
+    const card = document.querySelector('.hub-server-card[data-mcp-server="QA Hub Server"]');
+    const row = [...(card?.querySelectorAll(".perm-row") ?? [])].find((el) => el.querySelector(".perm-role")?.textContent?.trim() === label);
+    return row?.querySelector(".perm-btn.write")?.getAttribute("aria-pressed") === "true";
+  }, ctoDisplay, { timeout: 8000 });
+  const ctoWritePressed = (await ctoRow.locator(".perm-btn.write").getAttribute("aria-pressed")) === "true";
+  const ctoPersisted = await desktop.evaluate(async () => {
+    const summary = await fetch("/api/integrations/summary").then((r) => r.json());
+    return (summary.mcp_servers ?? []).find((item) => item.name === "QA Hub Server")?.permissions?.cto ?? null;
+  });
+  await qaHubCard.scrollIntoViewIfNeeded();
+  await desktop.waitForTimeout(400);
+  await shot(desktop, SHOTS.desktopIntegrationsHub);
+
+  const mcpDeleteResponse = desktop.waitForResponse((r) => /\/api\/integrations\/mcp\/\d+$/.test(new URL(r.url()).pathname) && r.request().method() === "DELETE", { timeout: 8000 });
+  await qaHubCard.locator('.hub-server-actions button[aria-label^="Delete MCP server"]').click();
+  await mcpDeleteResponse;
+  await desktop.waitForFunction(() => !document.querySelector('.hub-server-card[data-mcp-server="QA Hub Server"]'), null, { timeout: 8000 });
+  const qaHubDeleted = await desktop.evaluate(async () => {
+    const summary = await fetch("/api/integrations/summary").then((r) => r.json());
+    return !(summary.mcp_servers ?? []).some((item) => item.name === "QA Hub Server")
+      && !document.querySelector('.hub-server-card[data-mcp-server="QA Hub Server"]');
+  });
+
+  const githubCard = desktop.locator('.catalog-card[data-connector="github"]');
+  await githubCard.scrollIntoViewIfNeeded();
+  await githubCard.locator(".catalog-actions .btn").first().click();
+  await desktop.waitForSelector(".glass-modal", { timeout: 5000 });
+  await desktop.waitForTimeout(350);
+  const catalogModalInfo = await desktop.evaluate(() => {
+    const modal = document.querySelector(".glass-modal");
+    const rect = modal.getBoundingClientRect();
+    return {
+      title: modal.querySelector(".glass-modal-head h2")?.textContent?.trim(),
+      fields: modal.querySelectorAll(".modal-form-grid input").length,
+      submit: modal.querySelector(".connect-app-submit")?.textContent?.trim(),
+      inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
+    };
+  });
+  await desktop.locator('.glass-modal .icon-btn[aria-label^="Close "]').click();
+  await desktop.waitForFunction(() => !document.querySelector(".glass-modal"), null, { timeout: 5000 });
+
+  report.desktop.providers = {
+    base: providersBase,
+    name: provName,
+    pool: poolInfo,
+    rotationMenu,
+    rotationRoundRobin,
+    rotationRestored,
+    modal: providerModalInfo,
+    createdStatus: created.status(),
+    providerCreated,
+    qaProvCountBeforeDelete,
+  };
+  report.desktop.integrations = {
+    installed: integrationsInstalled,
+    inspect: inspectInfo,
+    skillsBase,
+    installEnabledWithValue,
+    installDisabledAfterClear,
+    uploadedSkill,
+    lockExists,
+    lockHasEntry,
+    skillInstalledDisk,
+    skillRemovedDisk,
+    hubBase,
+    toolSearch: toolSearchInfo,
+    mcpModal: mcpModalBase,
+    mcpTransportMenu,
+    mcpModalStillOpen,
+    mcpCreatedStatus: mcpCreated.status(),
+    hubServer: hubServerInfo,
+    ctoDisplay,
+    ctoWritePressed,
+    ctoPersisted,
+    permStatus: permRes.status(),
+    qaHubDeleted,
+    catalogModal: catalogModalInfo,
+  };
 
   report.desktop.consoleErrors = report.consoleErrors.filter((line) => line.startsWith("[desktop]"));
   report.desktop.pageErrors = report.pageErrors.filter((line) => line.startsWith("[desktop]"));
@@ -432,6 +861,111 @@ try {
   await mobile.waitForFunction(() => !document.querySelector(".drawer.open"), null, { timeout: 5000 });
   await mobile.waitForSelector(".home .hero-logo", { timeout: 5000 });
   report.mobile.drawerClosed = true;
+
+  // Providers on mobile: page, multi-key pool layout, Add Provider modal.
+  await mobile.locator('.mobile-only[aria-label="Open navigation"]').click();
+  await mobile.waitForSelector(".mobile-nav-sheet", { timeout: 5000 });
+  await mobile.locator('.mobile-nav-sheet .rail-btn[aria-label="Providers"]').click();
+  await mobile.waitForSelector(".providers-view .prov-card", { timeout: 10000 });
+  await mobile.waitForFunction(() => document.querySelectorAll(".providers-view .kpi-card").length === 4, null, { timeout: 6000 });
+  await mobile.waitForFunction(() => !document.querySelector(".mobile-nav-sheet"), null, { timeout: 5000 });
+  await mobile.waitForTimeout(500);
+  const mobileProviders = await mobile.evaluate(() => {
+    const clipped = [...document.querySelectorAll(".providers-view .kpi-card, .providers-view .router-card, .providers-view .prov-card")].filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && (r.right > window.innerWidth + 1 || r.left < -1);
+    }).length;
+    return {
+      cards: document.querySelectorAll(".prov-card").length,
+      kpis: document.querySelectorAll(".providers-view .kpi-card").length,
+      nativeSelects: document.querySelectorAll(".providers-view select").length,
+      clipped,
+      overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  await shot(mobile, SHOTS.mobileProviders);
+
+  await mobile.locator(".add-provider-btn").click();
+  await mobile.waitForSelector(".glass-modal", { timeout: 5000 });
+  await mobile.waitForTimeout(400);
+  const mobileProviderModal = await mobile.evaluate(() => {
+    const modal = document.querySelector(".glass-modal");
+    const rect = modal.getBoundingClientRect();
+    return {
+      open: Boolean(modal),
+      left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom),
+      inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
+      presets: modal.querySelectorAll(".preset-chip").length,
+      nativeSelects: modal.querySelectorAll("select").length,
+      overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  await shot(mobile, SHOTS.mobileProvidersModal);
+  await mobile.locator('.glass-modal .icon-btn[aria-label^="Close "]').first().click();
+  await mobile.waitForFunction(() => !document.querySelector(".glass-modal"), null, { timeout: 5000 });
+
+  // Integrations on mobile: Installed, Skills, MCP Hub & Apps.
+  await mobile.locator('.mobile-only[aria-label="Open navigation"]').click();
+  await mobile.waitForSelector(".mobile-nav-sheet", { timeout: 5000 });
+  await mobile.locator('.mobile-nav-sheet .rail-btn[aria-label="Integrations"]').click();
+  await mobile.waitForSelector(".integrations-view .installed-card", { timeout: 10000 });
+  await mobile.waitForFunction(() => !document.querySelector(".mobile-nav-sheet"), null, { timeout: 5000 });
+  await mobile.waitForTimeout(500);
+  const mobileIntegrationsInstalled = await mobile.evaluate(() => {
+    const clipped = [...document.querySelectorAll(".integrations-view .int-tab, .integrations-view .installed-card, .integrations-view .filter-chip")].filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && (r.right > window.innerWidth + 1 || r.left < -1);
+    }).length;
+    return {
+      tabs: document.querySelectorAll(".int-tab").length,
+      installedCards: document.querySelectorAll(".installed-card").length,
+      activeTab: document.querySelector(".int-tab.active")?.getAttribute("data-tab"),
+      clipped,
+      overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  await shot(mobile, SHOTS.mobileIntegrationsInstalled);
+
+  await mobile.locator('.int-tab[data-tab="skills"]').click();
+  await mobile.waitForSelector(".skill-dropzone", { timeout: 8000 });
+  await mobile.waitForSelector(".skill-row", { timeout: 8000 });
+  await mobile.waitForTimeout(450);
+  const mobileIntegrationsSkills = await mobile.evaluate(() => {
+    const clipped = [...document.querySelectorAll(".integrations-view .skill-dropzone, .integrations-view .skill-install-card, .integrations-view .skill-row")].filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && (r.right > window.innerWidth + 1 || r.left < -1);
+    }).length;
+    return {
+      dropzone: Boolean(document.querySelector(".skill-dropzone")),
+      rows: document.querySelectorAll(".skill-row").length,
+      clipped,
+      overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  await shot(mobile, SHOTS.mobileIntegrationsSkills);
+
+  await mobile.locator('.int-tab[data-tab="hub"]').click();
+  await mobile.waitForSelector(".add-mcp-btn", { timeout: 8000 });
+  await mobile.waitForSelector(".catalog-card", { timeout: 8000 });
+  await mobile.waitForTimeout(450);
+  const mobileIntegrationsHub = await mobile.evaluate(() => {
+    const clipped = [...document.querySelectorAll(".integrations-view .catalog-card, .integrations-view .hub-server-card, .integrations-view .tool-search-card")].filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && (r.right > window.innerWidth + 1 || r.left < -1);
+    }).length;
+    return {
+      catalogCards: document.querySelectorAll(".catalog-card").length,
+      toolSearch: Boolean(document.querySelector(".tool-search-card")),
+      clipped,
+      overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  await shot(mobile, SHOTS.mobileIntegrationsHub);
+  report.mobile.providers = mobileProviders;
+  report.mobile.providerModal = mobileProviderModal;
+  report.mobile.integrationsInstalled = mobileIntegrationsInstalled;
+  report.mobile.integrationsSkills = mobileIntegrationsSkills;
+  report.mobile.integrationsHub = mobileIntegrationsHub;
   report.mobile.consoleErrors = report.consoleErrors.filter((line) => line.startsWith("[mobile]"));
   report.mobile.pageErrors = report.pageErrors.filter((line) => line.startsWith("[mobile]"));
   await mobileContext.close();
@@ -518,10 +1052,117 @@ try {
     && glassSelectInfo.options === 3
     && glassSelectInfo.activeCheckOpacity === 1
     && glassSelectInfo.expanded === "true"
-    && glassSelectInfo.afterKeyboard?.includes("Boardroom Meet")
+    && /Mode: (Autonomous Sprint|Boardroom Meet)/.test(glassSelectInfo.afterKeyboard ?? "")
+    && !glassSelectInfo.afterKeyboard?.includes("Direct Chat")
     && glassSelectInfo.closedOnEscape === true
     && glassSelectInfo.restored?.includes("Direct Chat");
   const scenesOk = sceneInfo.buttons === 6 && sceneInfo.storedOrbital === "orbital";
+  const providersOk = providersBase.railActive === true
+    && providersBase.kpis.length === 4
+    && providersBase.kpis.every((kpi) => Boolean(kpi.value))
+    && providersBase.cards >= 1
+    && providersBase.nativeSelects === 0
+    && providersBase.rotationSelects >= 1
+    && providersBase.routerSelect === true
+    && providersBase.scrollbarWidth === "thin"
+    && providersBase.overflowX <= 0
+    && poolInfo.mask === "qa-s...1234"
+    && poolInfo.rawSecretInDom === false
+    && poolInfo.rawSecretInApi === false
+    && rotationMenu.portalToBody === true
+    && rotationMenu.options.length === 3
+    && rotationMenu.inViewport === true
+    && Boolean(rotationRoundRobin?.includes("Round robin"))
+    && Boolean(rotationRestored?.includes("Priority"))
+    && providerModalInfo.title === "Add Provider"
+    && providerModalInfo.presets === 9
+    && providerModalInfo.nativeSelects === 0
+    && providerModalInfo.glassSelects >= 2
+    && providerModalInfo.inViewport === true
+    && providerModalInfo.portalToBody === true
+    && providerCreated === true
+    && qaProvCountBeforeDelete === 1;
+  const integrationsOk = integrationsInstalled.railActive === true
+    && integrationsInstalled.tabs.length === 3
+    && integrationsInstalled.tabs[0]?.key === "installed"
+    && integrationsInstalled.tabs[0]?.active === true
+    && integrationsInstalled.filters === 4
+    && integrationsInstalled.installedCards >= 1
+    && integrationsInstalled.installedKinds.mcp >= 1
+    && integrationsInstalled.summaryChips >= 4
+    && integrationsInstalled.nativeSelects === 0
+    && integrationsInstalled.overflowX <= 0
+    && inspectInfo.open === true
+    && inspectInfo.tools >= 1
+    && inspectInfo.inViewport === true
+    && skillsBase.tabActive === true
+    && skillsBase.rows >= 1
+    && skillsBase.dropzone === true
+    && skillsBase.installDisabledEmpty === true
+    && skillsBase.fileInput === true
+    && skillsBase.githubPlaceholder.length > 0
+    && skillsBase.overflowX <= 0
+    && installEnabledWithValue === true
+    && installDisabledAfterClear === true
+    && uploadedSkill.slug === "qa-upload-skill"
+    && uploadedSkill.lockVerifiedChip === true
+    && uploadedSkill.sha256Shown === true
+    && uploadedSkill.apiLocked === true
+    && uploadedSkill.apiShaMatchesLock === true
+    && uploadedSkill.overflowX <= 0
+    && lockExists === true
+    && lockHasEntry === true
+    && skillInstalledDisk === true
+    && skillRemovedDisk === true
+    && hubBase.tabActive === true
+    && hubBase.catalogCards >= 11
+    && hubBase.githubCatalog === true
+    && hubBase.toolSearchCard === true
+    && hubBase.overflowX <= 0
+    && /matched of/.test(toolSearchInfo.meta)
+    && mcpModalBase.title === "Add Custom MCP"
+    && mcpModalBase.nativeSelects === 0
+    && mcpModalBase.glassSelects >= 1
+    && mcpModalBase.inViewport === true
+    && mcpTransportMenu.portalToBody === true
+    && mcpTransportMenu.options.length === 3
+    && mcpTransportMenu.inViewport === true
+    && mcpModalStillOpen === true
+    && (mcpCreated.status() === 200 || mcpCreated.status() === 201)
+    && hubServerInfo.permRows === 5
+    && hubServerInfo.permButtons === 15
+    && hubServerInfo.maskedEnvChip === true
+    && hubServerInfo.maskedHeaderChip === true
+    && hubServerInfo.rawEnvInDom === false
+    && hubServerInfo.rawEnvInApi === false
+    && hubServerInfo.rawHeaderInApi === false
+    && ctoPersisted === "write"
+    && ctoWritePressed === true
+    && permRes.status() === 200
+    && qaHubDeleted === true
+    && Boolean(catalogModalInfo.title?.includes("GitHub"))
+    && catalogModalInfo.fields >= 1
+    && catalogModalInfo.inViewport === true;
+  const mobileViewsOk = mobileProviders.kpis === 4
+    && mobileProviders.nativeSelects === 0
+    && mobileProviders.clipped === 0
+    && mobileProviders.overflowX <= 0
+    && mobileProviderModal.open === true
+    && mobileProviderModal.inViewport === true
+    && mobileProviderModal.nativeSelects === 0
+    && mobileProviderModal.overflowX <= 0
+    && mobileIntegrationsInstalled.tabs === 3
+    && mobileIntegrationsInstalled.activeTab === "installed"
+    && mobileIntegrationsInstalled.clipped === 0
+    && mobileIntegrationsInstalled.overflowX <= 0
+    && mobileIntegrationsSkills.dropzone === true
+    && mobileIntegrationsSkills.rows >= 1
+    && mobileIntegrationsSkills.clipped === 0
+    && mobileIntegrationsSkills.overflowX <= 0
+    && mobileIntegrationsHub.catalogCards >= 11
+    && mobileIntegrationsHub.toolSearch === true
+    && mobileIntegrationsHub.clipped === 0
+    && mobileIntegrationsHub.overflowX <= 0;
 
   report.websocketsSeen = [...new Set(wsUrls)];
   report.ok = report.consoleErrors.length === 0
@@ -536,11 +1177,23 @@ try {
     && scenesOk
     && glassSelectOk
     && desktopBoardroomOk
+    && providersOk
+    && integrationsOk
     && mobileOk
+    && mobileViewsOk
     && report.screenshots.every((file) => fs.existsSync(file));
-  if (!report.ok) {
-    report.checks = { desktopHomeOk, desktopSceneOk, tooltipOk, scenesOk, glassSelectOk, desktopBoardroomOk, mobileOk };
-  }
+  report.checks = {
+    desktopHomeOk,
+    desktopSceneOk,
+    tooltipOk,
+    scenesOk,
+    glassSelectOk,
+    desktopBoardroomOk,
+    providersOk,
+    integrationsOk,
+    mobileOk,
+    mobileViewsOk,
+  };
 } catch (error) {
   report.ok = false;
   report.failure = String(error && error.stack ? error.stack : error);

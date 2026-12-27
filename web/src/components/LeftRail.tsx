@@ -1,9 +1,10 @@
 import { useState } from "react";
 import {
   AudioLines,
+  Blocks,
   GitBranch,
+  KeyRound,
   ListTodo,
-  Plug,
   SlidersHorizontal,
   SquarePen,
   UserRound,
@@ -35,7 +36,8 @@ export function LeftRail({ view, onSelect, onNewThread, onOpenCustomize, onNavig
     { key: "boardroom", label: "Boardroom", icon: AudioLines, action: () => onSelect("boardroom"), active: view === "boardroom" },
     { key: "board", label: "Sprint board", icon: ListTodo, action: () => onSelect("board"), active: view === "board" },
     { key: "worktrees", label: "Worktrees & diffs", icon: GitBranch, action: () => onSelect("worktrees"), active: view === "worktrees" },
-    { key: "mcp", label: "MCP hub & skills", icon: Plug, action: () => onSelect("mcp"), active: view === "mcp" },
+    { key: "providers", label: "Providers", icon: KeyRound, action: () => onSelect("providers"), active: view === "providers" },
+    { key: "integrations", label: "Integrations", icon: Blocks, action: () => onSelect("integrations"), active: view === "integrations" },
     { key: "customize", label: "Customize", icon: SlidersHorizontal, action: onOpenCustomize },
   ];
 

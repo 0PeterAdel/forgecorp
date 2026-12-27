@@ -1,5 +1,5 @@
 export type Mode = "direct" | "boardroom" | "sprint";
-export type ViewKey = "home" | "boardroom" | "board" | "worktrees" | "mcp";
+export type ViewKey = "home" | "boardroom" | "board" | "worktrees" | "providers" | "integrations";
 export type DrawerTab = "overview" | "tokens" | "customize";
 export type AccentKey = "ice" | "ocean" | "obsidian" | "emerald";
 export type Density = "comfortable" | "compact";
@@ -272,4 +272,201 @@ export interface StaticSettings {
   dir: DirMode;
   scene: SceneKey;
   wallpaperDim: number;
+}
+
+export interface ProviderKeyInfo {
+  id: number;
+  channel_id: number;
+  label: string;
+  masked: string;
+  enabled: boolean;
+  health_status: "unknown" | "ok" | "rate_limited" | "error" | string;
+  last_latency_ms: number | null;
+  last_error: string | null;
+  cooldown_until: string | null;
+  cooldown_active: boolean;
+  requests_ok: number;
+  requests_429: number;
+  requests_err: number;
+  last_used_at: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ProviderChannelInfo {
+  id: number;
+  name: string;
+  provider_type: string;
+  base_url: string;
+  enabled: boolean;
+  priority: number;
+  weight: number;
+  rotation_strategy: string;
+  model_mapping: Record<string, string>;
+  cooldown_seconds: number;
+  keys: ProviderKeyInfo[];
+  key_count: number;
+  active_key_count: number;
+  healthy_key_count: number;
+  keys_ok: number;
+  keys_rate_limited: number;
+  keys_error: number;
+  has_env_key: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ProviderPreset {
+  name: string;
+  base_url: string;
+  auth: string;
+  key_hint: string;
+}
+
+export interface ProvidersResponse {
+  providers: ProviderChannelInfo[];
+  keys: ProviderKeyInfo[];
+  count: number;
+  router: {
+    base_url: string;
+    default_rotation_strategy: string;
+    freellmapi_base_url: string;
+    freellmapi_health: { live?: boolean; models_count?: number; base_url?: string; hint?: string; error?: string };
+    freellmapi_live: boolean;
+    freellmapi_models_count: number;
+  };
+  secret_storage: { mode: string; algorithm: string; keyfile: string; keyfile_present: boolean; plaintext_fallback: boolean };
+  provider_types: string[];
+  rotation_strategies: string[];
+  presets: Record<string, ProviderPreset>;
+  stats: {
+    total_channels: number;
+    active_channels: number;
+    active_keys: number;
+    total_keys: number;
+    healthy_keys: number;
+    rate_limited_keys: number;
+    error_keys: number;
+    discovered_models: number;
+  };
+  timestamp: string;
+}
+
+export interface McpToolInfo {
+  name: string;
+  description: string;
+  inputSchema?: { type?: string; properties?: Record<string, unknown>; required?: string[] };
+}
+
+export interface McpServerInfo {
+  id: number;
+  name: string;
+  transport: "stdio" | "http" | "sse" | string;
+  command: string;
+  args: string[];
+  url: string;
+  env: Record<string, string>;
+  headers: Record<string, string>;
+  env_keys: string[];
+  header_keys: string[];
+  enabled: boolean;
+  health_status: string;
+  last_error: string | null;
+  tools: McpToolInfo[];
+  tool_count: number;
+  permissions: Record<string, string>;
+  last_tested_at: string | null;
+  created_by: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface SkillInfo {
+  name: string;
+  slug: string;
+  description: string;
+  body_chars?: number;
+  sha256: string;
+  locked_sha256?: string | null;
+  source: string;
+  installed_at?: string | null;
+  installed_agents?: string[];
+  locked: boolean;
+  path: string;
+  error?: string;
+  missing?: boolean;
+}
+
+export interface AppConnectorInfo {
+  id: string;
+  name: string;
+  category: string;
+  auth_type: string;
+  description: string;
+  transport: string;
+  enabled?: boolean;
+  installed?: boolean;
+  configured?: boolean;
+  status?: string;
+  env_fields?: string[];
+  config?: Record<string, string>;
+  config_fields?: string[];
+  command?: string;
+  args?: string[];
+  url?: string;
+}
+
+export interface IntegrationExtension {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author?: string;
+  entry?: string;
+  capabilities: string[];
+  tools: string[];
+  path: string;
+}
+
+export interface IntegrationsSummary {
+  mcp_servers: McpServerInfo[];
+  skills: SkillInfo[];
+  apps: AppConnectorInfo[];
+  extensions: IntegrationExtension[];
+  roles: Array<{ name: string; display_name: string }>;
+  internal: {
+    server: { name: string; version: string };
+    tools: McpToolInfo[];
+    tool_count: number;
+    endpoints: Record<string, string>;
+    protocol_versions: string[];
+    auth_required: boolean;
+  };
+  stats: {
+    mcp_servers: number;
+    mcp_tools: number;
+    mcp_healthy: number;
+    mcp_attention: number;
+    skills: number;
+    apps: number;
+    extensions: number;
+    installed_total: number;
+  };
+  timestamp: string;
+}
+
+export interface IntegrationCatalog {
+  connectors: AppConnectorInfo[];
+  extensions: IntegrationExtension[];
+  auth_types: string[];
+  transports: string[];
+}
+
+export interface McpProbeResult {
+  ok: boolean;
+  latency_ms: number;
+  error: string | null;
+  server?: { name: string; version: string };
+  protocol_version?: string | null;
+  tools: McpToolInfo[];
 }
