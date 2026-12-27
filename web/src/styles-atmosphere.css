@@ -97,8 +97,8 @@
 .scene-wallpaper-scrim { position: absolute; inset: 0; background: #02060f; pointer-events: none; }
 
 /* Scenes shift hue with the active accent palette so the whole identity moves together. */
-[data-accent="ocean"] .center-scene .scene { filter: hue-rotate(-16deg) saturate(1.06); }
-[data-accent="emerald"] .center-scene .scene { filter: hue-rotate(74deg) saturate(1.04); }
+[data-accent="ocean"] .center-scene .scene:not(.scene-orbital):not(.scene-aurora) { filter: hue-rotate(-16deg) saturate(1.06); }
+[data-accent="emerald"] .center-scene .scene:not(.scene-orbital):not(.scene-aurora) { filter: hue-rotate(74deg) saturate(1.04); }
 [data-accent="obsidian"] .center-scene .scene { filter: saturate(0.16) brightness(0.96); }
 
 /* ------------------------------------------------------------- shared fx */
