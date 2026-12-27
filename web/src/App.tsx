@@ -60,6 +60,7 @@ import { TopTabs } from "./components/TopTabs";
 import { LeftRail } from "./components/LeftRail";
 import { RightDrawer } from "./components/RightDrawer";
 import { CenterScene } from "./components/CenterScene";
+import { WallpaperProvider } from "./lib/wallpaper";
 
 interface Toast {
   id: string;
@@ -1287,7 +1288,8 @@ export default function App() {
   const isEmptyHome = view === "home" && messages.length === 0;
 
   return (
-    <>
+    <WallpaperProvider notify={(text, tone) => toast(text, tone)}>
+      <>
       <div className="app-shell">
         <div className="desktop-rail">
           <LeftRail
@@ -1519,7 +1521,8 @@ export default function App() {
           ))}
         </AnimatePresence>
       </div>
-    </>
+      </>
+    </WallpaperProvider>
   );
 }
 

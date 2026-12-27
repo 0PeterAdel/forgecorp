@@ -9,7 +9,10 @@ const DEFAULTS: StaticSettings = {
   density: "comfortable",
   dir: "auto",
   scene: "clouds",
+  wallpaperDim: 35,
 };
+
+const SCENE_KEYS: string[] = ["clouds", "orbital", "aurora", "dusk", "starfield", "minimal"];
 
 interface SettingsValue {
   ui: StaticSettings;
@@ -36,9 +39,10 @@ function load(): StaticSettings {
       ambient: parsed.ambient !== false,
       density: parsed.density === "compact" ? "compact" : "comfortable",
       dir: ["auto", "ltr", "rtl"].includes(String(parsed.dir)) ? (parsed.dir as StaticSettings["dir"]) : "auto",
-      scene: ["clouds", "orbital", "aurora", "minimal"].includes(String(parsed.scene))
+      scene: SCENE_KEYS.includes(String(parsed.scene))
         ? (parsed.scene as StaticSettings["scene"])
         : DEFAULTS.scene,
+      wallpaperDim: typeof parsed.wallpaperDim === "number" ? Math.min(75, Math.max(0, parsed.wallpaperDim)) : DEFAULTS.wallpaperDim,
     };
   } catch {
     return DEFAULTS;

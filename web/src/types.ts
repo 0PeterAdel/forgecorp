@@ -4,7 +4,7 @@ export type DrawerTab = "overview" | "tokens" | "customize";
 export type AccentKey = "ice" | "ocean" | "obsidian" | "emerald";
 export type Density = "comfortable" | "compact";
 export type DirMode = "auto" | "ltr" | "rtl";
-export type SceneKey = "clouds" | "orbital" | "aurora" | "minimal";
+export type SceneKey = "clouds" | "orbital" | "aurora" | "dusk" | "starfield" | "minimal";
 
 export interface LadderEntry {
   tier: string;
@@ -271,4 +271,5 @@ export interface StaticSettings {
   density: Density;
   dir: DirMode;
   scene: SceneKey;
+  wallpaperDim: number;
 }

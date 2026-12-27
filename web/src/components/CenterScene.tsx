@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 import { useSettings } from "../lib/settings";
+import { useWallpaper } from "../lib/wallpaper";
 
 const STARS = Array.from({ length: 96 }, (_, i) => ({
   x: (i * 197.3 + 41) % 1600,
@@ -226,6 +227,49 @@ function AuroraScene() {
   );
 }
 
+function DuskScene() {
+  return (
+    <div className="scene scene-dusk">
+      <span className="dusk-sun" />
+      <span className="dusk-haze" />
+      <span className="dusk-horizon" />
+    </div>
+  );
+}
+
+function StarfieldScene() {
+  return (
+    <svg className="scene scene-starfield" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <defs>
+        <radialGradient id="sf-nebula" cx="50%" cy="40%" r="60%">
+          <stop offset="0%" stopColor="#c7d2fe" stopOpacity="0.22" />
+          <stop offset="48%" stopColor="#60a5fa" stopOpacity="0.1" />
+          <stop offset="100%" stopColor="#60a5fa" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id="sf-band" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#e0e7ff" stopOpacity="0.06" />
+          <stop offset="50%" stopColor="#f8fafc" stopOpacity="0.14" />
+          <stop offset="100%" stopColor="#c7d2fe" stopOpacity="0.04" />
+        </linearGradient>
+      </defs>
+      <rect width="1600" height="900" fill="url(#sf-nebula)" />
+      <ellipse cx="800" cy="450" rx="980" ry="230" fill="url(#sf-band)" transform="rotate(-24 800 450)" />
+      <g>
+        {STARS.map((star, index) => (
+          <circle
+            key={index}
+            cx={star.x}
+            cy={star.y}
+            r={Math.max(0.5, star.r * 0.82)}
+            fill={index % 7 === 0 ? "#dbeafe" : index % 11 === 0 ? "#fde68a" : "#f8fafc"}
+            opacity={0.5 + ((index * 13) % 50) / 100}
+          />
+        ))}
+      </g>
+    </svg>
+  );
+}
+
 function MinimalScene() {
   return (
     <div className="scene scene-minimal">
@@ -237,12 +281,27 @@ function MinimalScene() {
 
 export function CenterScene() {
   const { ui } = useSettings();
+  const { url: wallpaperUrl, dim } = useWallpaper();
+  const hasWallpaper = Boolean(wallpaperUrl);
   return (
-    <div className="center-scene" data-scene={ui.scene} aria-hidden="true">
-      {ui.scene === "clouds" && <CloudsScene />}
-      {ui.scene === "orbital" && <OrbitalScene />}
-      {ui.scene === "aurora" && <AuroraScene />}
-      {ui.scene === "minimal" && <MinimalScene />}
+    <div
+      className="center-scene"
+      data-scene={ui.scene}
+      data-wallpaper={hasWallpaper ? "on" : "off"}
+      aria-hidden="true"
+    >
+      {hasWallpaper && (
+        <div className="scene-wallpaper-layer">
+          <img className="scene-wallpaper" src={wallpaperUrl ?? undefined} alt="" draggable={false} />
+          <div className="scene-wallpaper-scrim" style={{ opacity: dim / 100 }} />
+        </div>
+      )}
+      {!hasWallpaper && ui.scene === "clouds" && <CloudsScene />}
+      {!hasWallpaper && ui.scene === "orbital" && <OrbitalScene />}
+      {!hasWallpaper && ui.scene === "aurora" && <AuroraScene />}
+      {!hasWallpaper && ui.scene === "dusk" && <DuskScene />}
+      {!hasWallpaper && ui.scene === "starfield" && <StarfieldScene />}
+      {!hasWallpaper && ui.scene === "minimal" && <MinimalScene />}
     </div>
   );
 }

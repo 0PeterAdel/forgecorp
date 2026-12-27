@@ -63,6 +63,44 @@
   background: linear-gradient(90deg, transparent, rgba(203, 213, 225, 0.34), transparent);
 }
 
+/* ------------------------------------------------------------ dusk horizon */
+.scene-dusk {
+  background:
+    linear-gradient(180deg, #070b1e 0%, #141c48 26%, #3a2f6b 46%, #7a4677 58%, #c96a6f 67%, #f2a46f 72%, #2a1e3d 73%, #0a0a18 100%);
+}
+.dusk-sun {
+  position: absolute; left: 50%; top: 56%; width: min(34vw, 420px); aspect-ratio: 1;
+  transform: translate(-50%, -50%); border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 214, 170, 0.85) 0%, rgba(255, 150, 120, 0.4) 32%, rgba(255, 150, 120, 0) 70%);
+  filter: blur(6px); opacity: 0.85;
+}
+.dusk-haze {
+  position: absolute; inset: 36% 0 20%;
+  background: linear-gradient(180deg, transparent, rgba(255, 190, 150, 0.16) 55%, transparent);
+  filter: blur(18px);
+}
+.dusk-horizon {
+  position: absolute; left: 0; right: 0; top: 72%; height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255, 220, 190, 0.5), transparent);
+}
+
+/* --------------------------------------------------------------- starfield */
+.scene-starfield { background: linear-gradient(180deg, #040713 0%, #0a1124 55%, #050813 100%); }
+.scene-starfield circle { opacity: 0.85; }
+
+/* --------------------------------------------------------- custom wallpaper */
+.scene-wallpaper-layer { position: absolute; inset: 0; z-index: 0; overflow: hidden; }
+.scene-wallpaper {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: cover; object-position: center; display: block;
+}
+.scene-wallpaper-scrim { position: absolute; inset: 0; background: #02060f; pointer-events: none; }
+
+/* Scenes shift hue with the active accent palette so the whole identity moves together. */
+[data-accent="ocean"] .center-scene .scene { filter: hue-rotate(-16deg) saturate(1.06); }
+[data-accent="emerald"] .center-scene .scene { filter: hue-rotate(74deg) saturate(1.04); }
+[data-accent="obsidian"] .center-scene .scene { filter: saturate(0.16) brightness(0.96); }
+
 /* ------------------------------------------------------------- shared fx */
 .atmo-pulse { animation: atmo-pulse 18s ease-in-out infinite alternate; }
 @keyframes atmo-pulse {
@@ -71,6 +109,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .orx-logo {
+    animation: none !important;
+    transition: none !important;
+  }
+  .orx-logo-shell:hover .orx-logo { transform: none; }
+  .orx-logo-sheen, .orx-logo-sheen::before { display: none !important; animation: none !important; }
   .center-scene .scene,
   .center-scene .scene *,
   .center-scene .scene *::before,

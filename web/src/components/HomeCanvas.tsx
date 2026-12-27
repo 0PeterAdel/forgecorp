@@ -1,6 +1,7 @@
 import { motion } from "framer-motion";
 import { AudioLines, GitBranch, ListTodo, ScanSearch, Sparkles } from "lucide-react";
 import type { ReactNode } from "react";
+import { OrxLogo } from "./OrxLogo";
 
 interface Props {
   composer: ReactNode;
@@ -34,7 +35,10 @@ export function HomeCanvas({ composer, servicesOnline, servicesTotal, modelsCoun
           {modelsCount > 0 ? ` · ${modelsCount} models` : ""}
         </span>
         <h1 className="hero-logo-wrap">
-          <img className="hero-logo" src="/orx-logo.svg" alt="ORX" width={827} height={319} draggable={false} />
+          <span className="orx-logo-shell">
+            <OrxLogo className="hero-logo" />
+            <span className="orx-logo-sheen" aria-hidden="true" />
+          </span>
         </h1>
         <p className="hero-tagline">Your autonomous AI engineering company.</p>
       </div>

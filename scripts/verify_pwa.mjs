@@ -126,9 +126,10 @@ try {
     drawerWidth: Math.round(document.querySelector(".drawer")?.getBoundingClientRect().width || 0),
     composerVisible: Boolean(document.querySelector(".composer")?.getBoundingClientRect().height),
     quickPills: document.querySelectorAll(".quick-pill").length,
-    heroTitle: document.querySelector(".hero-logo")?.getAttribute("alt")?.trim(),
+    heroTitle: document.querySelector(".hero-logo")?.getAttribute("aria-label")?.trim(),
+    heroLogoTax: document.querySelector(".hero-logo")?.tagName.toLowerCase(),
     heroLogoSrc: document.querySelector(".hero-logo")?.getAttribute("src"),
-    heroLogoLoaded: Boolean(document.querySelector(".hero-logo")?.naturalWidth),
+    heroLogoLoaded: Boolean(document.querySelector(".hero-logo")?.querySelector("path")),
     services: document.querySelector(".primary-info .muted")?.textContent?.trim(),
     modelPill: document.querySelector(".model-select .pill-text")?.textContent?.trim(),
     metric: document.querySelector(".metric-number")?.textContent?.trim(),
@@ -520,7 +521,7 @@ try {
     && glassSelectInfo.afterKeyboard?.includes("Boardroom Meet")
     && glassSelectInfo.closedOnEscape === true
     && glassSelectInfo.restored?.includes("Direct Chat");
-  const scenesOk = sceneInfo.buttons === 4 && sceneInfo.storedOrbital === "orbital";
+  const scenesOk = sceneInfo.buttons === 6 && sceneInfo.storedOrbital === "orbital";
 
   report.websocketsSeen = [...new Set(wsUrls)];
   report.ok = report.consoleErrors.length === 0

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Check,
@@ -35,6 +35,7 @@ import type {
 } from "../types";
 import { channelLabel, contextEstimate, formatMb, formatUptime } from "../lib/format";
 import { useSettings } from "../lib/settings";
+import { useWallpaper } from "../lib/wallpaper";
 import type { ThreadMessage } from "../types";
 import { Sparkline } from "./Sparkline";
 import { GlassSelect } from "./GlassSelect";
@@ -67,34 +68,53 @@ const TIERS = ["1-expert", "strong", "standard", "economy"];
 const ACCENTS: Array<{ key: AccentKey; label: string; color: string }> = [
   { key: "ice", label: "Ice Cyan", color: "#38BDF8" },
   { key: "ocean", label: "Deep Ocean", color: "#60A5FA" },
-  { key: "obsidian", label: "Obsidian", color: "#A8B6C9" },
-  { key: "emerald", label: "Emerald", color: "#34D399" },
+  { key: "emerald", label: "Emerald Pulse", color: "#34D399" },
+  { key: "obsidian", label: "Obsidian Mono", color: "#CBD5E1" },
 ];
-const SCENES: Array<{ key: SceneKey; label: string; hint: string; preview: string }> = [
+const SCENES: Array<{ key: SceneKey; label: string; hint: string; preview: string; kind: "Live" | "Static" }> = [
   {
     key: "clouds",
     label: "Clouds",
     hint: "Moonlit horizon",
+    kind: "Live",
     preview: "linear-gradient(180deg, #081226 0%, #14305c 55%, #0a1730 100%)",
   },
   {
     key: "orbital",
     label: "Orbital",
-    hint: "Rotating rings",
+    hint: "Slow rotating rings",
+    kind: "Live",
     preview:
       "radial-gradient(circle at 50% 45%, rgba(125,211,252,0.9) 0 8%, transparent 9% 18%, rgba(125,211,252,0.55) 19% 20%, transparent 21%), linear-gradient(180deg, #060b1c, #0c1c3d)",
   },
   {
     key: "aurora",
     label: "Aurora",
-    hint: "Northern ribbons",
+    hint: "Drifting ribbons",
+    kind: "Live",
     preview:
       "linear-gradient(120deg, rgba(52,211,153,0.6), rgba(56,189,248,0.5) 45%, rgba(99,102,241,0.55)), linear-gradient(180deg, #050a18, #0a1a33)",
+  },
+  {
+    key: "dusk",
+    label: "Dusk Horizon",
+    hint: "Layered atmosphere",
+    kind: "Static",
+    preview: "linear-gradient(180deg, #070b1e 0%, #3a2f6b 46%, #c96a6f 67%, #f2a46f 72%, #0a0a18 73%)",
+  },
+  {
+    key: "starfield",
+    label: "Starfield",
+    hint: "Calm night sky",
+    kind: "Static",
+    preview:
+      "radial-gradient(circle at 30% 30%, #f8fafc 0 1px, transparent 2px), radial-gradient(circle at 70% 60%, #dbeafe 0 1px, transparent 2px), linear-gradient(180deg, #050814, #0b1226)",
   },
   {
     key: "minimal",
     label: "Minimal",
     hint: "Obsidian studio",
+    kind: "Static",
     preview: "radial-gradient(circle at 50% 30%, #11182a, #04070f 70%)",
   },
 ];
@@ -354,6 +374,8 @@ function CustomizeTab({
   onSaveSettings: (patch: Partial<BackendSettings>) => Promise<void>;
 }) {
   const { ui, update, reset } = useSettings();
+  const { url: wallpaperUrl, name: wallpaperName, upload: uploadWallpaper, remove: removeWallpaper } = useWallpaper();
+  const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
   const [drafts, setDrafts] = useState<Record<string, { harness: string; tier: string; model: string }>>({});
   const [roleSaving, setRoleSaving] = useState(false);
   const [roleMsg, setRoleMsg] = useState<string | null>(null);
@@ -485,12 +507,75 @@ function CustomizeTab({
               >
                 <span className="scene-thumb" style={{ background: scene.preview }} aria-hidden="true" />
                 <span className="scene-meta">
-                  <strong>{scene.label}</strong>
+                  <span className="scene-title-row">
+                    <strong>{scene.label}</strong>
+                    <span className={`scene-kind ${scene.kind === "Live" ? "live" : "static"}`}>{scene.kind}</span>
+                  </span>
                   <small>{scene.hint}</small>
                 </span>
                 {ui.scene === scene.key && <Check size={12} strokeWidth={2.2} />}
               </button>
             ))}
+          </div>
+        </div>
+
+        <div className="field wallpaper-field">
+          <span className="field-label">Custom wallpaper</span>
+          <div className="wallpaper-box">
+            {wallpaperUrl ? (
+              <div className="wallpaper-preview">
+                <img
+                  className="wallpaper-thumb"
+                  src={wallpaperUrl}
+                  alt={`Custom wallpaper preview${wallpaperName ? `: ${wallpaperName}` : ""}`}
+                />
+                <div className="wallpaper-info">
+                  <strong title={wallpaperName ?? undefined}>{wallpaperName ?? "Custom wallpaper"}</strong>
+                  <span className="muted tiny">Stored locally in this browser</span>
+                </div>
+              </div>
+            ) : (
+              <p className="muted tiny">PNG, JPEG, WebP or GIF. Stored only on this device.</p>
+            )}
+            <input
+              ref={wallpaperInputRef}
+              type="file"
+              className="sr-only"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              aria-label="Upload custom wallpaper"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) void uploadWallpaper(file);
+              }}
+            />
+            <div className="wallpaper-actions">
+              <button type="button" className="btn ghost sm" onClick={() => wallpaperInputRef.current?.click()}>
+                {wallpaperUrl ? "Replace image" : "Upload image"}
+              </button>
+              {wallpaperUrl && (
+                <button type="button" className="btn danger sm" onClick={() => void removeWallpaper()}>
+                  Remove
+                </button>
+              )}
+            </div>
+            {wallpaperUrl && (
+              <label className="field wallpaper-dim">
+                <span className="field-label">
+                  Wallpaper dim <span className="mono muted">{ui.wallpaperDim}%</span>
+                </span>
+                <input
+                  type="range"
+                  className="range"
+                  min={0}
+                  max={75}
+                  step={1}
+                  value={ui.wallpaperDim}
+                  onChange={(event) => update({ wallpaperDim: Number(event.target.value) })}
+                  aria-label="Wallpaper dim"
+                />
+              </label>
+            )}
           </div>
         </div>
 
