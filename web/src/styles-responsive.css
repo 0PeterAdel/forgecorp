@@ -58,7 +58,6 @@
   .access-pill { padding: 0 7px; gap: 4px; flex: 0 0 auto; max-width: none; }
   .tool-btn { width: 29px; height: 29px; }
   .send-btn { width: 32px; height: 32px; }
-  .composer-footnote { display: none; }
   .model-pop {
     position: fixed; left: 10px; right: 10px; bottom: 12px; top: auto;
     width: auto; max-width: none; max-height: 72dvh; transform-origin: bottom center; z-index: 90;
@@ -79,15 +78,28 @@
   .kanban { grid-auto-flow: row; grid-auto-columns: auto; grid-template-columns: 1fr; overflow: visible; }
   .kcol { min-height: 66px; }
   .floor { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; }
-  .persona { padding: 8px 3px 7px; border-radius: 13px; }
+  .persona { padding: 8px 2px 7px; border-radius: 13px; gap: 4px; }
   .persona-avatar { width: 30px; height: 30px; border-radius: 10px; font-size: 10px; }
-  .persona-name { font-size: 10.5px; }
-  .persona-role { display: none; }
-  .stage-controls { gap: 6px; }
+  .persona-name { font-size: 10px; }
+  .persona-status { font-size: 8px; padding: 1px 4px; gap: 2px; }
+  .stage-status { justify-content: flex-start; gap: 4px; }
+  .stage-status .meta-chip, .stage-live, .reset-btn { height: 24px; font-size: 9.6px; padding: 0 7px; }
+  .stage-status .meta-chip { background: rgba(8, 16, 34, 0.58); }
+  .stage-status .meta-chip.floor-chip { background: rgba(8, 26, 46, 0.72); }
+  .stage-live { background: rgba(8, 16, 34, 0.58); }
+  .stage-live.live { background: rgba(8, 30, 26, 0.68); }
+  .stage-live.standby { background: rgba(34, 26, 8, 0.64); }
+  .reset-btn { background: rgba(8, 16, 34, 0.58); }
+  .stage-controls { gap: 6px; padding: 6px; border-radius: 16px; }
   .ptt-btn { min-width: 120px; min-height: 40px; }
+  .interrupt-btn { min-height: 40px; }
   .end-meeting { flex-basis: 100%; order: 3; min-height: 40px; }
   .stage-head { align-items: flex-start; }
   .boardroom-stage { margin-top: 6px; gap: 9px; }
+  .transcript-panel { padding: 9px 9px 10px; min-height: 210px; border-radius: 16px; }
+  .transcript-scroll { max-height: 38dvh; }
+  .agenda-grid { grid-template-columns: 1fr; }
+  .agenda-card { padding: 9px 10px; }
   .card-meta { margin-top: 6px; }
   .diff { font-size: 10.5px; }
   .endpoint-val { font-size: 11px; }
@@ -162,5 +174,5 @@
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
-  .atmosphere::before { animation: none; }
+  .center-scene::before { animation: none; }
 }

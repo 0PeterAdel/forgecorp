@@ -59,7 +59,7 @@ import { McpView } from "./components/McpView";
 import { TopTabs } from "./components/TopTabs";
 import { LeftRail } from "./components/LeftRail";
 import { RightDrawer } from "./components/RightDrawer";
-import { Atmosphere } from "./components/Atmosphere";
+import { CenterScene } from "./components/CenterScene";
 
 interface Toast {
   id: string;
@@ -154,7 +154,7 @@ export default function App() {
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("overview");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(() => (typeof window !== "undefined" ? window.innerWidth < 1180 : false));
-  const [prefill, setPrefill] = useState<{ text: string; seq: number } | null>(null);
+  const [prefill, setPrefill] = useState<{ text: string; seq: number; append?: boolean } | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
 
   const messagesRef = useRef<ThreadMessage[]>([]);
@@ -1132,6 +1132,12 @@ export default function App() {
     ws.send(JSON.stringify({ type: "end_meeting" }));
   }
 
+  function mentionRole(name: string) {
+    const persona = personas.find((item) => item.name === name);
+    setTargetRole(name);
+    setPrefill({ text: `${persona?.display_name ?? `@${name}`} `, seq: Date.now(), append: true });
+  }
+
   /* ----------------------------------------------------------- quick action */
   function quickAction(key: "standup" | "feature" | "diffs" | "fleet") {
     if (key === "diffs") {
@@ -1282,7 +1288,6 @@ export default function App() {
 
   return (
     <>
-      <Atmosphere />
       <div className="app-shell">
         <div className="desktop-rail">
           <LeftRail
@@ -1299,6 +1304,7 @@ export default function App() {
         </div>
 
         <main className="glass center-panel">
+          <CenterScene />
           <TopTabs
             threads={threads}
             activeThreadId={activeThreadId}
@@ -1341,27 +1347,32 @@ export default function App() {
                   </>
                 )}
                 {view === "boardroom" && (
-                  <>
-                    <BoardroomStage
-                      personas={personas}
-                      speaking={speaking}
-                      mode={voiceStack?.stack?.mode ?? boardroomMode}
-                      ttsEngine={voiceStack?.tts_engine ?? "tts"}
-                      recording={recording}
-                      connected={connected.boardroom}
-                      ending={endingMeeting}
-                      note={meetingNote}
-                      onToggleRecord={() => void toggleRecording()}
-                      onInterrupt={interrupt}
-                      onEndMeeting={endMeeting}
+                  <BoardroomStage
+                    personas={personas}
+                    messages={messages}
+                    speaking={speaking}
+                    busy={sending}
+                    activeRole={targetRole}
+                    mode={voiceStack?.stack?.mode ?? boardroomMode}
+                    ttsEngine={voiceStack?.tts_engine ?? "tts"}
+                    recording={recording}
+                    connected={connected.boardroom}
+                    ending={endingMeeting}
+                    note={meetingNote}
+                    onToggleRecord={() => void toggleRecording()}
+                    onInterrupt={interrupt}
+                    onEndMeeting={endMeeting}
+                    onReset={() => void newThread("boardroom", "boardroom")}
+                    onMentionRole={mentionRole}
+                    onStarter={(prompt) => void handleSend(prompt)}
+                  >
+                    <Conversation
+                      messages={messages}
+                      onApprove={handleApprove}
+                      onReject={handleReject}
+                      highlightDecisions
                     />
-                    {messages.length === 0 && (
-                      <div className="glass panel-card empty-card boardroom-empty">
-                        Type below or push to talk. Mention `@CTO`, `@Backend`, `@Frontend`, `@Analyst` or `@QA` — Arabic or English works.
-                      </div>
-                    )}
-                    <Conversation messages={messages} onApprove={handleApprove} onReject={handleReject} />
-                  </>
+                  </BoardroomStage>
                 )}
                 {view === "board" && (
                   <BoardView

@@ -9,7 +9,6 @@ import {
   Paperclip,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   Square,
   X,
   Zap,
@@ -37,7 +36,7 @@ interface Props {
   onSend: (text: string, attachment?: { name: string; text: string }) => void;
   recording: boolean;
   onToggleMic: () => void;
-  prefill?: { text: string; seq: number } | null;
+  prefill?: { text: string; seq: number; append?: boolean } | null;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
 }
 
@@ -83,12 +82,20 @@ export function Composer({
 
   useEffect(() => {
     if (!prefill) return;
-    setValue(prefill.text);
+    if (prefill.append) {
+      setValue((prev) => {
+        const base = prev.trimEnd();
+        return base ? `${base} ${prefill.text}` : prefill.text;
+      });
+    } else {
+      setValue(prefill.text);
+    }
     const el = textareaRef.current;
     if (el) {
       el.focus();
       window.setTimeout(() => {
-        el.setSelectionRange(prefill.text.length, prefill.text.length);
+        const end = el.value.length;
+        el.setSelectionRange(end, end);
       }, 30);
     }
   }, [prefill, textareaRef]);
@@ -344,15 +351,6 @@ export function Composer({
         >
           {sending ? <LoaderCircle size={17} strokeWidth={2} className="spin" /> : <ArrowUp size={18} strokeWidth={2.2} />}
         </button>
-      </div>
-      <div className="composer-footnote">
-        {mode === "sprint" ? (
-          <><Sparkles size={11} strokeWidth={1.8} /> Autonomous Sprint compiles your text into a dependency-linked contract card.</>
-        ) : mode === "boardroom" ? (
-          <><Sparkles size={11} strokeWidth={1.8} /> Boardroom routes one turn through the live floor-control coordinator.</>
-        ) : (
-          <><Sparkles size={11} strokeWidth={1.8} /> Direct Chat calls the selected model through the FreeLLMAPI router.</>
-        )}
       </div>
     </form>
   );

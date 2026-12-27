@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { ChevronDown, ChevronRight, CircleAlert, Cpu, FileText } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleAlert, Cpu, FileText, Sparkles } from "lucide-react";
 import { useState } from "react";
 import type { ThreadMessage } from "../types";
 import { channelLabel, directionFor, roleBadge, roleInitials } from "../lib/format";
@@ -10,16 +10,21 @@ interface Props {
   messages: ThreadMessage[];
   onApprove: (cardId: string) => Promise<void>;
   onReject: (cardId: string) => Promise<void>;
+  highlightDecisions?: boolean;
 }
+
+const DECISION_PATTERN = /\b(decision|decided|approved|agreed|go\/no-go|ship it|resolved|final verdict)\b/i;
 
 function MessageRow({
   message,
   onApprove,
   onReject,
+  highlightDecisions = false,
 }: {
   message: ThreadMessage;
   onApprove: (cardId: string) => Promise<void>;
   onReject: (cardId: string) => Promise<void>;
+  highlightDecisions?: boolean;
 }) {
   const { ui } = useSettings();
   const [openLog, setOpenLog] = useState(false);
@@ -42,6 +47,7 @@ function MessageRow({
   }
   const human = message.role === "human";
   const persona = message.persona ?? (human ? "human" : "cto");
+  const isDecision = highlightDecisions && !human && !message.pending && DECISION_PATTERN.test(message.text);
 
   return (
     <motion.div
@@ -51,10 +57,11 @@ function MessageRow({
       transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
     >
       {!human && <div className="msg-avatar" aria-hidden="true">{roleInitials(persona)}</div>}
-      <div className={`msg ${human ? "human" : "assistant"}`}>
+      <div className={`msg ${human ? "human" : "assistant"} ${isDecision ? "decision" : ""}`}>
         <div className="msg-head">
           <span className="msg-speaker">{human ? "You" : roleBadge(persona)}</span>
           <span className="msg-time">{message.ts}</span>
+          {isDecision && <span className="msg-tag decision"><Sparkles size={10} strokeWidth={1.9} /> Decision</span>}
           {!human && message.source === "fallback" && <span className="msg-tag warn">fallback</span>}
           {!human && message.model && (
             <span className="msg-tag mono"><Cpu size={10} strokeWidth={1.8} /> {channelLabel(message.model)}</span>
@@ -104,12 +111,18 @@ function MessageRow({
   );
 }
 
-export function Conversation({ messages, onApprove, onReject }: Props) {
+export function Conversation({ messages, onApprove, onReject, highlightDecisions = false }: Props) {
   return (
     <div className="conversation" aria-live="polite">
       <div className="conversation-inner">
         {messages.map((message) => (
-          <MessageRow key={message.id} message={message} onApprove={onApprove} onReject={onReject} />
+          <MessageRow
+            key={message.id}
+            message={message}
+            onApprove={onApprove}
+            onReject={onReject}
+            highlightDecisions={highlightDecisions}
+          />
         ))}
       </div>
     </div>

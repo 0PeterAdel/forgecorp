@@ -1,5 +1,5 @@
-/* Atmospheric scene layers for the Liquid Glass backdrop. */
-.atmosphere .scene {
+/* Scenic backdrop layers inside the center panel. */
+.center-scene .scene {
   position: absolute; inset: 0; width: 100%; height: 100%; display: block;
   transition: opacity var(--duration-slow) var(--ease-smooth-out);
 }
@@ -71,10 +71,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .atmosphere .scene,
-  .atmosphere .scene *,
-  .atmosphere .scene *::before,
-  .atmosphere .scene *::after {
+  .center-scene .scene,
+  .center-scene .scene *,
+  .center-scene .scene *::before,
+  .center-scene .scene *::after {
     animation: none !important;
   }
 }

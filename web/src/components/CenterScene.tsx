@@ -13,7 +13,7 @@ function CloudsScene() {
   return (
     <svg className="scene scene-clouds" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
       <defs>
-        <radialGradient id="cl-moon" cx="44%" cy="18%" r="46%">
+        <radialGradient id="cl-moon" cx="50%" cy="18%" r="46%">
           <stop offset="0%" stopColor="#f0f8ff" stopOpacity="0.9" />
           <stop offset="16%" stopColor="#a8dcff" stopOpacity="0.5" />
           <stop offset="52%" stopColor="#5ea8ff" stopOpacity="0.18" />
@@ -57,7 +57,7 @@ function CloudsScene() {
         <mask id="cl-grid-mask"><rect width="1600" height="900" fill="url(#cl-grid-fade)" /></mask>
       </defs>
       <rect width="1600" height="900" fill="url(#cl-moon)" className="atmo-pulse" />
-      <circle cx="700" cy="150" r="58" fill="url(#cl-moon-disc)" className="atmo-pulse" />
+      <circle cx="800" cy="150" r="58" fill="url(#cl-moon-disc)" className="atmo-pulse" />
       <ellipse cx="800" cy="580" rx="840" ry="170" fill="url(#cl-haze)" />
       <g className="stars">
         {STARS.map((star, index) => (
@@ -262,10 +262,10 @@ function MinimalScene() {
   );
 }
 
-export function Atmosphere() {
+export function CenterScene() {
   const { ui } = useSettings();
   return (
-    <div className="atmosphere" data-scene={ui.scene} aria-hidden="true">
+    <div className="center-scene" data-scene={ui.scene} aria-hidden="true">
       {ui.scene === "clouds" && <CloudsScene />}
       {ui.scene === "orbital" && <OrbitalScene />}
       {ui.scene === "aurora" && <AuroraScene />}

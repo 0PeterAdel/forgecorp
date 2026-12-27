@@ -23,6 +23,7 @@ const SHOTS = {
   desktopOrbital: "/tmp/forgecorp-desktop-scene-orbital-1440x900.png",
   desktopAurora: "/tmp/forgecorp-desktop-scene-aurora-1440x900.png",
   desktopBoardroom: "/tmp/forgecorp-desktop-boardroom-1440x900.png",
+  desktopBoardroomClosed: "/tmp/forgecorp-desktop-boardroom-closed-1440x900.png",
   mobileHome: "/tmp/forgecorp-mobile-home-390x844.png",
   mobileDrawer: "/tmp/forgecorp-mobile-drawer-390x844.png",
 };
@@ -132,6 +133,12 @@ try {
     nativeSelects: document.querySelectorAll("select").length,
     glassSelects: document.querySelectorAll(".glass-select").length,
     scrollbarWidth: getComputedStyle(document.querySelector(".canvas-body")).scrollbarWidth,
+    sceneInsideCenter: document.querySelector(".center-panel")?.contains(document.querySelector(".center-scene")) === true,
+    sceneParentIsCenter: document.querySelector(".center-scene")?.parentElement?.classList.contains("center-panel") === true,
+    scenePosition: document.querySelector(".center-scene") ? getComputedStyle(document.querySelector(".center-scene")).position : null,
+    sceneZ: document.querySelector(".center-scene") ? Number(getComputedStyle(document.querySelector(".center-scene")).zIndex) : null,
+    centerPanelBg: document.querySelector(".center-panel") ? getComputedStyle(document.querySelector(".center-panel")).backgroundColor : null,
+    composerFootnote: Boolean(document.querySelector(".composer-footnote")),
     overflowX: document.documentElement.scrollWidth - window.innerWidth,
   }));
   report.desktop.home = homeInfo;
@@ -287,6 +294,25 @@ try {
   await desktop.waitForSelector(".boardroom-stage", { timeout: 8000 });
   await desktop.waitForFunction(() => document.querySelectorAll(".floor .persona").length >= 4, null, { timeout: 8000 });
   await desktop.waitForFunction(() => document.querySelector(".stage-head .led")?.classList.contains("ok"), null, { timeout: 10000 });
+  if (!(await desktop.locator(".agenda-card").count())) {
+    await desktop.locator(".reset-btn").click();
+    await desktop.waitForSelector(".agenda-card", { timeout: 6000 });
+  }
+  const boardroomStage = await desktop.evaluate(() => ({
+    roles: [...document.querySelectorAll(".floor .persona")].map((el) => ({
+      name: el.querySelector(".persona-name")?.textContent?.trim(),
+      status: el.querySelector(".persona-status")?.textContent?.trim(),
+      accent: getComputedStyle(el).getPropertyValue("--role").trim(),
+    })),
+    starters: [...document.querySelectorAll(".agenda-card")].map((el) => el.textContent?.trim()),
+    hasReset: Boolean(document.querySelector(".reset-btn")),
+    hasModeBadge: Boolean(document.querySelector(".stage-head .mode-chip")),
+    hasControls: ["ptt-button", "end-meeting"].every((id) => Boolean(document.querySelector(`[data-testid="${id}"]`))),
+    hasInterrupt: Boolean(document.querySelector(".interrupt-btn")),
+    liveChip: document.querySelector(".stage-live")?.textContent?.trim(),
+    footers: document.querySelectorAll(".composer-footnote").length,
+    overflowX: document.documentElement.scrollWidth - window.innerWidth,
+  }));
   await desktop.locator(".composer-input").fill("CTO plan the launch sprint for the new export endpoint");
   await desktop.locator(".send-btn").click();
   await desktop.waitForFunction(() => {
@@ -319,6 +345,10 @@ try {
     overflowX: document.documentElement.scrollWidth - window.innerWidth,
   }));
   await shot(desktop, SHOTS.desktopBoardroom);
+  await desktop.locator(".topbar .drawer-toggle").click();
+  await desktop.waitForFunction(() => !document.querySelector(".drawer.open"), null, { timeout: 5000 });
+  await desktop.waitForTimeout(500);
+  await shot(desktop, SHOTS.desktopBoardroomClosed);
 
   // Approve the pending card after the screenshot: it leaves the pending state.
   await desktop.locator(".approval-card.pending .approve-btn").click();
@@ -328,7 +358,7 @@ try {
   report.desktop.home.swatches = swatches;
   report.desktop.home.storedAccent = storedAccent;
   report.desktop.fleet = fleetInfo;
-  report.desktop.boardroom = boardroomInfo;
+  report.desktop.boardroom = { ...boardroomInfo, stage: boardroomStage };
   report.desktop.approval = approvalInfo;
 
   report.desktop.consoleErrors = report.consoleErrors.filter((line) => line.startsWith("[desktop]"));
@@ -415,6 +445,23 @@ try {
     && swatches === 4
     && modelList.rows >= 3
     && modelList.harnessTabs >= 4;
+  const boardroomStageOk = boardroomStage.roles.length === 5
+    && boardroomStage.roles.every((role) => role.name && role.status && role.accent)
+    && new Set(boardroomStage.roles.map((role) => role.accent)).size === 5
+    && boardroomStage.starters.length === 4
+    && boardroomStage.hasReset === true
+    && boardroomStage.hasModeBadge === true
+    && boardroomStage.hasControls === true
+    && boardroomStage.hasInterrupt === true
+    && boardroomStage.liveChip === "Live"
+    && boardroomStage.footers === 0
+    && boardroomStage.overflowX <= 0;
+  const desktopSceneOk = report.desktop.home.sceneInsideCenter === true
+    && report.desktop.home.sceneParentIsCenter === true
+    && report.desktop.home.scenePosition === "absolute"
+    && report.desktop.home.sceneZ === 0
+    && report.desktop.home.centerPanelBg === "rgba(0, 0, 0, 0)"
+    && report.desktop.home.composerFootnote === false;
   const desktopBoardroomOk = boardroomInfo.personas >= 4
     && boardroomInfo.messages >= 2
     && Boolean(boardroomInfo.assistantText)
@@ -424,7 +471,8 @@ try {
     && approvalInfo.drawerTab?.includes("Customize")
     && approvalInfo.overflowX <= 0
     && approvalInfo.approvedAfterClick === true
-    && approvalInfo.pendingAfterClick === 0;
+    && approvalInfo.pendingAfterClick === 0
+    && boardroomStageOk;
   const mobileOk = mobileHome.bottomNavVisible === true
     && mobileHome.bottomNavButtons === 4
     && mobileHome.railVisible === false
@@ -480,6 +528,7 @@ try {
     && wsUrls.some((url) => url.endsWith("/ws/events"))
     && wsUrls.some((url) => url.endsWith("/ws/boardroom"))
     && desktopHomeOk
+    && desktopSceneOk
     && tooltipOk
     && scenesOk
     && glassSelectOk
@@ -487,7 +536,7 @@ try {
     && mobileOk
     && report.screenshots.every((file) => fs.existsSync(file));
   if (!report.ok) {
-    report.checks = { desktopHomeOk, tooltipOk, scenesOk, glassSelectOk, desktopBoardroomOk, mobileOk };
+    report.checks = { desktopHomeOk, desktopSceneOk, tooltipOk, scenesOk, glassSelectOk, desktopBoardroomOk, mobileOk };
   }
 } catch (error) {
   report.ok = false;

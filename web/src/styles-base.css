@@ -62,7 +62,7 @@ html { color-scheme: dark; }
 body {
   margin: 0;
   overflow: hidden;
-  background: var(--bg-0);
+  background: #050a16;
   color: var(--text);
   font-family: var(--font);
   font-size: 14px;
@@ -99,9 +99,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .spin { animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* ------------------------------------------------------------- atmosphere */
-.atmosphere {
-  position: fixed; inset: 0; z-index: 0; pointer-events: none;
+/* ----------------------------------------------------------- center scene */
+.center-scene {
+  position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  border-radius: inherit; overflow: hidden;
   background:
     radial-gradient(120% 90% at 78% 8%, rgba(56, 112, 220, 0.3), transparent 52%),
     radial-gradient(90% 70% at 12% 4%, rgba(26, 54, 132, 0.45), transparent 60%),
@@ -109,7 +110,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
     linear-gradient(158deg, #070d1d 0%, #0a1633 42%, #071021 100%);
   transition: opacity var(--duration-slow) var(--ease-smooth-out);
 }
-.atmosphere::before {
+.center-scene::before {
   content: "";
   position: absolute; inset: -12%;
   background:
@@ -119,14 +120,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   filter: blur(18px);
   animation: drift 26s ease-in-out infinite alternate;
 }
-.atmosphere::after {
+.center-scene::after {
   content: "";
   position: absolute; inset: 0; opacity: 0.05;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.7'/%3E%3C/svg%3E");
   mix-blend-mode: soft-light;
 }
-[data-ambient="off"] .atmosphere { opacity: 0; }
-[data-ambient="off"] body { background: #070b14; }
+[data-ambient="off"] .center-scene { opacity: 0; }
+[data-ambient="off"] body { background: #050a16; }
 @keyframes drift {
   from { transform: translate3d(-1.5%, -1%, 0) scale(1); }
   to { transform: translate3d(1.5%, 1.5%, 0) scale(1.04); }
@@ -165,10 +166,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   backdrop-filter: blur(18px) saturate(1.4);
 }
 .glass.center-panel {
-  background: linear-gradient(165deg, rgba(9, 18, 40, 0.32) 0%, rgba(6, 13, 29, 0.16) 54%, rgba(5, 11, 26, 0.26) 100%);
-  -webkit-backdrop-filter: blur(12px) saturate(1.25);
-  backdrop-filter: blur(12px) saturate(1.25);
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   border-color: rgba(255, 255, 255, 0.15);
+  box-shadow: 0 24px 64px rgba(1, 5, 16, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 .glass.drawer {
   background: rgba(8, 16, 35, 0.46);
@@ -178,11 +180,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 [data-reduced-transparency="true"] .glass,
 [data-reduced-transparency="true"] .glass-strong,
 [data-reduced-transparency="true"] .glass-soft,
-[data-reduced-transparency="true"] .glass.center-panel,
 [data-reduced-transparency="true"] .glass.drawer,
 [data-reduced-transparency="true"] .glass.rail,
-[data-reduced-transparency="true"] .popover {
+[data-reduced-transparency="true"] .popover,
+[data-reduced-transparency="true"] .stage-controls {
   background: rgba(11, 19, 36, 0.97);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+[data-reduced-transparency="true"] .glass.center-panel {
+  background: transparent;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
@@ -199,7 +206,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 /* ------------------------------------------------------------------ shell */
 .app-shell {
-  position: relative;
+  position: relative; background: #050a16;
   display: flex; align-items: stretch; gap: 10px;
   height: 100dvh; padding: 12px;
   padding-bottom: calc(12px + env(safe-area-inset-bottom));
@@ -210,6 +217,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   flex: 1 1 auto; min-width: 0; min-height: 0;
   display: flex; flex-direction: column; overflow: hidden;
   border-radius: 24px;
+}
+.center-panel > .topbar,
+.center-panel > .canvas-body,
+.center-panel > .composer-dock {
+  position: relative; z-index: 2;
 }
 .canvas-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 0 18px; scroll-behavior: smooth; }
 .canvas-body.is-home { display: flex; flex-direction: column; padding: 0 16px; }
