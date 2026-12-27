@@ -89,7 +89,7 @@ export function LeftRail({ view, onSelect, onNewThread, onOpenCustomize, onNavig
           <div className="popover profile-pop" role="dialog" aria-label="Profile">
             <p className="eyebrow">Local profile</p>
             <strong>{profile ?? "minimal-vps"}</strong>
-            <p className="muted small">ForgeCorp runs on this machine. Secrets stay in `.env` and never enter the browser.</p>
+            <p className="muted small">ORX runs on this machine. Secrets stay in `.env` and never enter the browser.</p>
             <button type="button" className="btn ghost sm" onClick={() => { setProfileOpen(false); onOpenCustomize(); onNavigate?.(); }}>
               Open customize
             </button>

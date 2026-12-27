@@ -102,7 +102,7 @@ function MessageRow({
           </div>
         )}
         {message.pending && (
-          <div className="thinking" aria-label="ForgeCorp is working">
+          <div className="thinking" aria-label="ORX is working">
             <span /><span /><span />
           </div>
         )}

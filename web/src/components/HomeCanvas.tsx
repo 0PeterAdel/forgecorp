@@ -33,25 +33,9 @@ export function HomeCanvas({ composer, servicesOnline, servicesTotal, modelsCoun
           Glass Lab · {servicesOnline}/{servicesTotal} services online
           {modelsCount > 0 ? ` · ${modelsCount} models` : ""}
         </span>
-        <div className="hero-mark" aria-hidden="true">
-          <svg viewBox="0 0 96 96" width="76" height="76">
-            <defs>
-              <linearGradient id="heroEdge" x1="18" y1="10" x2="80" y2="86" gradientUnits="userSpaceOnUse">
-                <stop stopColor="#BAE6FD" />
-                <stop offset="0.5" stopColor="var(--accent)" />
-                <stop offset="1" stopColor="var(--accent-2)" />
-              </linearGradient>
-              <linearGradient id="heroFill" x1="20" y1="10" x2="76" y2="86" gradientUnits="userSpaceOnUse">
-                <stop stopColor="rgba(255,255,255,0.18)" />
-                <stop offset="1" stopColor="rgba(255,255,255,0.02)" />
-              </linearGradient>
-            </defs>
-            <polygon points="48,8 80,26 80,70 48,88 16,70 16,26" fill="url(#heroFill)" stroke="url(#heroEdge)" strokeWidth="1.8" strokeLinejoin="round" />
-            <path d="M35 30h28v8H43.5v10h15.5v8H43.5v14H35V30z" fill="#F4F8FF" />
-            <circle cx="70" cy="70" r="3.2" fill="var(--accent-2)" />
-          </svg>
-        </div>
-        <h1 className="hero-title">ForgeCorp</h1>
+        <h1 className="hero-logo-wrap">
+          <img className="hero-logo" src="/orx-logo.svg" alt="ORX" width={827} height={319} draggable={false} />
+        </h1>
         <p className="hero-tagline">Your autonomous AI engineering company.</p>
       </div>
 

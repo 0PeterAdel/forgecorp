@@ -126,7 +126,9 @@ try {
     drawerWidth: Math.round(document.querySelector(".drawer")?.getBoundingClientRect().width || 0),
     composerVisible: Boolean(document.querySelector(".composer")?.getBoundingClientRect().height),
     quickPills: document.querySelectorAll(".quick-pill").length,
-    heroTitle: document.querySelector(".hero-title")?.textContent?.trim(),
+    heroTitle: document.querySelector(".hero-logo")?.getAttribute("alt")?.trim(),
+    heroLogoSrc: document.querySelector(".hero-logo")?.getAttribute("src"),
+    heroLogoLoaded: Boolean(document.querySelector(".hero-logo")?.naturalWidth),
     services: document.querySelector(".primary-info .muted")?.textContent?.trim(),
     modelPill: document.querySelector(".model-select .pill-text")?.textContent?.trim(),
     metric: document.querySelector(".metric-number")?.textContent?.trim(),
@@ -384,7 +386,7 @@ try {
     await mobile.locator('.mobile-only[aria-label="Open navigation"]').click();
     await mobile.waitForSelector(".mobile-nav-sheet", { timeout: 5000 });
     await mobile.locator('.mobile-nav-sheet .rail-btn[aria-label="New thread"]').click();
-    await mobile.waitForSelector(".home .hero-title", { timeout: 8000 });
+    await mobile.waitForSelector(".home .hero-logo", { timeout: 8000 });
   }
   await mobile.waitForFunction(() => document.querySelectorAll(".quick-pill").length === 4, null, { timeout: 6000 });
   await mobile.waitForTimeout(700);
@@ -427,7 +429,7 @@ try {
   // Close the drawer with its close button and confirm the home canvas is visible again.
   await mobile.locator('.drawer.open button[aria-label="Close dashboard"]').click();
   await mobile.waitForFunction(() => !document.querySelector(".drawer.open"), null, { timeout: 5000 });
-  await mobile.waitForSelector(".home .hero-title", { timeout: 5000 });
+  await mobile.waitForSelector(".home .hero-logo", { timeout: 5000 });
   report.mobile.drawerClosed = true;
   report.mobile.consoleErrors = report.consoleErrors.filter((line) => line.startsWith("[mobile]"));
   report.mobile.pageErrors = report.pageErrors.filter((line) => line.startsWith("[mobile]"));

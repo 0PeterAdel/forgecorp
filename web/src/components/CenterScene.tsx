@@ -46,15 +46,6 @@ function CloudsScene() {
           <stop offset="66%" stopColor="#b4e6ff" stopOpacity="0.9" />
           <stop offset="100%" stopColor="#9bdcff" stopOpacity="0" />
         </linearGradient>
-        <pattern id="cl-grid" width="80" height="80" patternUnits="userSpaceOnUse">
-          <path d="M80 0H0V80" fill="none" stroke="#9cc8ff" strokeOpacity="0.22" strokeWidth="0.9" />
-        </pattern>
-        <radialGradient id="cl-grid-fade" cx="50%" cy="56%" r="54%">
-          <stop offset="0%" stopColor="#fff" stopOpacity="0.9" />
-          <stop offset="58%" stopColor="#fff" stopOpacity="0.28" />
-          <stop offset="100%" stopColor="#fff" stopOpacity="0" />
-        </radialGradient>
-        <mask id="cl-grid-mask"><rect width="1600" height="900" fill="url(#cl-grid-fade)" /></mask>
       </defs>
       <rect width="1600" height="900" fill="url(#cl-moon)" className="atmo-pulse" />
       <circle cx="800" cy="150" r="58" fill="url(#cl-moon-disc)" className="atmo-pulse" />
@@ -71,7 +62,6 @@ function CloudsScene() {
           />
         ))}
       </g>
-      <rect width="1600" height="900" fill="url(#cl-grid)" mask="url(#cl-grid-mask)" />
       <g className="cloud-band cloud-back">
         <path
           d="M-120,560 C40,506 150,466 260,480 C350,492 400,452 500,460 C610,469 660,514 760,504 C880,492 940,444 1060,460 C1180,476 1240,520 1350,504 C1460,488 1540,464 1720,494 L1720,900 L-120,900 Z"
@@ -107,8 +97,6 @@ function CloudsScene() {
 }
 
 function OrbitalScene() {
-  const floorLines = [532, 544, 560, 582, 612, 652, 706, 780, 882];
-  const rayEnds = [-700, -420, -220, -60, 80, 210, 330, 440, 540, 630, 710, 800, 890, 970, 1060, 1160, 1270, 1390, 1520, 1680, 1880, 2300];
   return (
     <svg className="scene scene-orbital" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
       <defs>
@@ -134,27 +122,12 @@ function OrbitalScene() {
           <stop offset="50%" stopColor="#e2e8f0" stopOpacity="0.5" />
           <stop offset="100%" stopColor="#818cf8" stopOpacity="0.85" />
         </linearGradient>
-        <linearGradient id="orb-grid-mask-grad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#fff" stopOpacity="0" />
-          <stop offset="45%" stopColor="#fff" stopOpacity="0.35" />
-          <stop offset="100%" stopColor="#fff" stopOpacity="1" />
-        </linearGradient>
-        <mask id="orb-grid-mask"><rect x="0" y="510" width="1600" height="390" fill="url(#orb-grid-mask-grad)" /></mask>
         <filter id="orb-blur" x="-20%" y="-40%" width="140%" height="180%">
           <feGaussianBlur stdDeviation="7" />
         </filter>
       </defs>
 
       <ellipse cx="800" cy="440" rx="520" ry="250" fill="url(#orb-glow)" className="atmo-pulse" />
-
-      <g mask="url(#orb-grid-mask)" className="orb-grid">
-        {floorLines.map((y) => (
-          <line key={y} x1="0" y1={y} x2="1600" y2={y} stroke="#8fc6ff" strokeOpacity="0.4" strokeWidth="2" />
-        ))}
-        {rayEnds.map((x) => (
-          <line key={x} x1="800" y1="516" x2={x} y2="900" stroke="#8fc6ff" strokeOpacity="0.36" strokeWidth="2" />
-        ))}
-      </g>
 
       <g className="orbit-group orbit-spin-c">
         <g transform="rotate(-16 800 430)">

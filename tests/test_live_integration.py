@@ -244,7 +244,7 @@ def test_live_server_websocket_pwa_and_meeting_dispatch_flow(tmp_path: Path) -> 
 
         # 1) All PWA static assets load with zero 404s (index + every hashed Vite asset).
         index = httpx.get(f"{base}/", timeout=5.0)
-        assert index.status_code == 200 and "ForgeCorp" in index.text
+        assert index.status_code == 200 and "ORX" in index.text
         assets = __import__("re").findall(r'(?:src|href)="(/assets/[^"]+)"', index.text)
         assert assets, "built index.html must reference Vite assets"
         for asset in ["/index.html", "/manifest.json", "/icon.svg", "/sw.js", "/manifest.webmanifest", "/board/deep-link", *assets]:

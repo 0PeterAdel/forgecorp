@@ -1,7 +1,7 @@
 {
-  "name": "ForgeCorp — Autonomous AI Engineering Company",
-  "short_name": "ForgeCorp",
-  "description": "Mobile control for your autonomous software engineering company: live board, approvals, boardroom, and fleet memory.",
+  "name": "ORX — Autonomous AI Engineering Company",
+  "short_name": "ORX",
+  "description": "Mobile control for your autonomous AI engineering company: live board, approvals, boardroom, and fleet memory.",
   "id": "/",
   "start_url": "/",
   "scope": "/",

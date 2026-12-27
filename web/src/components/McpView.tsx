@@ -41,7 +41,7 @@ export function McpView() {
         <div>
           <p className="eyebrow">Integration surface</p>
           <h1>MCP Hub &amp; Skills</h1>
-          <p className="muted small">Spec-compliant MCP JSON-RPC tools that any harness session can call, plus built-in ForgeCorp skills.</p>
+          <p className="muted small">Spec-compliant MCP JSON-RPC tools that any harness session can call, plus built-in ORX skills.</p>
         </div>
         <button type="button" className="btn ghost" onClick={() => void load()} disabled={loading}>
           <RefreshCw size={14} strokeWidth={1.8} /> {loading ? "Refreshing…" : "Refresh"}

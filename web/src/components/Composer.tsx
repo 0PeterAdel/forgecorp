@@ -230,8 +230,8 @@ export function Composer({
             submit();
           }
         }}
-        placeholder="Message ForgeCorp, assign a sprint, or @mention a role..."
-        aria-label="Message ForgeCorp"
+        placeholder="Message ORX, assign a sprint, or @mention a role..."
+        aria-label="Message ORX"
       />
 
       <div className="composer-tools">

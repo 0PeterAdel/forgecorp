@@ -62,7 +62,12 @@ html { color-scheme: dark; }
 body {
   margin: 0;
   overflow: hidden;
-  background: #050a16;
+  background:
+    radial-gradient(120% 90% at 78% 8%, rgba(56, 112, 220, 0.28), transparent 52%),
+    radial-gradient(90% 70% at 12% 4%, rgba(26, 54, 132, 0.42), transparent 60%),
+    radial-gradient(80% 70% at 52% 108%, rgba(30, 86, 132, 0.30), transparent 62%),
+    linear-gradient(158deg, #070d1d 0%, #0a1633 42%, #071021 100%);
+  background-attachment: fixed;
   color: var(--text);
   font-family: var(--font);
   font-size: 14px;
@@ -206,7 +211,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 /* ------------------------------------------------------------------ shell */
 .app-shell {
-  position: relative; background: #050a16;
+  position: relative; background: transparent;
   display: flex; align-items: stretch; gap: 10px;
   height: 100dvh; padding: 12px;
   padding-bottom: calc(12px + env(safe-area-inset-bottom));

@@ -132,7 +132,7 @@ def test_cli_init_up_status_down_profile_a_smoke_and_ram_budget(tmp_path: Path) 
             assert json.loads(response.read())["status"] == "ok"
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as response:
             html = response.read().decode("utf-8")
-            assert "ForgeCorp" in html and 'id="root"' in html and "/assets/" in html
+            assert "ORX" in html and 'id="root"' in html and "/assets/" in html
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/manifest.webmanifest", timeout=5) as response:
             assert json.loads(response.read())["display"] == "standalone"
 

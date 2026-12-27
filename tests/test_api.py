@@ -101,7 +101,7 @@ def test_pwa_static_assets_and_websocket_hello(env) -> None:
     client = TestClient(env["app"])
     root = client.get("/")
     assert root.status_code == 200
-    assert "ForgeCorp" in root.text and "manifest.json" in root.text
+    assert "ORX" in root.text and "manifest.json" in root.text
     # The React/Vite bundle is served from web/dist; every referenced asset loads.
     assets = re.findall(r'(?:src|href)="(/assets/[^"]+)"', root.text)
     assert assets, "built index.html must reference hashed Vite assets"
@@ -114,7 +114,7 @@ def test_pwa_static_assets_and_websocket_hello(env) -> None:
     assert client.get("/sw.js").status_code == 200
     # SPA fallback serves the app shell for client-side routes, API stays 404.
     deep = client.get("/board/sprint-42")
-    assert deep.status_code == 200 and "ForgeCorp" in deep.text
+    assert deep.status_code == 200 and "ORX" in deep.text
     assert client.get("/api/does-not-exist").status_code == 404
 
     with client.websocket_connect("/ws/events") as websocket:
