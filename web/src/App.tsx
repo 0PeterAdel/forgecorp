@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { AudioLines, House, LayoutDashboard, ListTodo, X } from "lucide-react";
 import {
@@ -181,10 +181,10 @@ export default function App() {
   const [recording, setRecording] = useState(false);
   const [endingMeeting, setEndingMeeting] = useState(false);
   const [meetingNote, setMeetingNote] = useState<string | null>(null);
-  const [drawerOpen, setDrawerOpen] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 1180 : true));
+  const [drawerOpen, setDrawerOpen] = useState(() => (typeof window !== "undefined" ? window.innerWidth > 1180 : true));
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("overview");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [isMobile, setIsMobile] = useState(() => (typeof window !== "undefined" ? window.innerWidth < 1180 : false));
+  const [isMobile, setIsMobile] = useState(() => (typeof window !== "undefined" ? window.innerWidth <= 1180 : false));
   const [prefill, setPrefill] = useState<{ text: string; seq: number; append?: boolean } | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
 
@@ -1476,8 +1476,9 @@ export default function App() {
       void refreshTelemetry();
     }, 8000);
     const onResize = () => {
-      setIsMobile(window.innerWidth < 1180);
-      if (window.innerWidth < 768) setDrawerOpen(false);
+      setIsMobile(window.innerWidth <= 1180);
+      if (window.innerWidth <= 768) setDrawerOpen(false);
+      else setMobileNavOpen(false);
     };
     window.addEventListener("resize", onResize);
     return () => {
@@ -1494,6 +1495,11 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Changing panels must not inherit an RTL scroll offset or a previous transcript position.
+  useLayoutEffect(() => {
+    canvasRef.current?.scrollTo({ left: 0, top: 0, behavior: "instant" });
+  }, [view]);
 
   useEffect(() => {
     if (view !== "home") return;
@@ -1723,10 +1729,10 @@ export default function App() {
             />
             <motion.div
               className="mobile-nav-sheet"
-              initial={{ x: "-104%" }}
+              initial={{ x: document.documentElement.dir === "rtl" ? "104%" : "-104%" }}
               animate={{ x: 0 }}
-              exit={{ x: "-104%" }}
-              transition={{ type: "spring", stiffness: 380, damping: 34 }}
+              exit={{ x: document.documentElement.dir === "rtl" ? "104%" : "-104%" }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
             >
               <div className="mobile-sheet-inner glass-strong">
                 <div className="mobile-sheet-head">

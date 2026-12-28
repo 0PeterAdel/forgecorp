@@ -101,3 +101,26 @@
   .canvas-body.is-home .home { justify-content: safe center; min-height: 100%; }
   .app-shell .topbar .workspace-label { direction: ltr; }
 }
+
+/* Reserve tab, filter and telemetry space across live updates. */
+.drawer .meter-value {
+  min-inline-size: 15ch;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.prov-tabs .int-tab { flex: 1 1 0; }
+.int-tab-count { min-inline-size: 4ch; text-align: center; }
+.catalog-result-count { min-inline-size: 20ch; text-align: end; }
+.catalog-search-row .catalog-search { min-height: 40px; }
+@media (max-width: 768px) {
+  .catalog-result-count { text-align: start; }
+  .app-shell .mobile-only, .glass-modal-head .icon-btn { flex-shrink: 0; }
+}
+
+.drawer .meter-sub { font-variant-numeric: tabular-nums; }
+.drawer .stat-cell { font-variant-numeric: tabular-nums; }
+
+/* The canvas owns scrolling. Nested focus must not pan the rounded shell. */
+.app-shell .center-panel { overflow: clip; }
+.app-shell .canvas-body { scroll-behavior: auto; }
+.canvas-body.is-home .home { overflow-x: clip; overflow-clip-margin: 8px; }

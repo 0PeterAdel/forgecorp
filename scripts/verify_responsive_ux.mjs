@@ -256,6 +256,13 @@ async function exercise(page,view,result) {
   const record = async name => {
     await page.evaluate(n=>{window.mode=n},name);
     await settle();
+    // Wait through entrance springs. Keep PerformanceObserver running while they settle.
+    await page.waitForFunction(()=>[...document.querySelectorAll(".glass-modal,.int-tools-drawer,.glass-select-menu")].every(el=>{
+      const transform=getComputedStyle(el).transform;
+      if(transform==="none") return true;
+      const m = new DOMMatrix(transform);
+      return m.isIdentity || (Math.abs(m.m41)<.1 && Math.abs(m.m42)<.1 && Math.abs(m.a-1)<.0001);
+    }),null,{timeout:3000});
     result[name]=await page.evaluate(geometry);
   };
   const close = async () => {
@@ -308,13 +315,18 @@ async function exercise(page,view,result) {
     await click('[data-kind-filter="mcp"]');
     await record("filter");
     await click('[data-kind-filter="all"]');
-    await find(".catalog-search input").fill("GitHub");
+    const search=find(".catalog-search input");
+    await search.pressSequentially("GitHub",{delay:35});
+    await page.waitForFunction(()=>document.querySelector(".catalog-card[data-connector=github]") &&
+      !document.querySelector(".catalog-result-count")?.textContent.includes("Searching") &&
+      document.querySelectorAll(".catalog-card").length<24);
     await record("search");
     await click('[data-connector="github"] .catalog-connect-btn');
     await page.waitForSelector(".glass-modal");
     await record("connect");
     await close();
-    await find(".catalog-search input").fill("");
+    await click(".catalog-clear-btn");
+    await page.waitForFunction(()=>document.querySelectorAll(".catalog-card").length>=24);
   }
 }
 const out = process.env.ORX_SHOTS || fs.mkdtempSync(path.join(os.tmpdir(),"orx-responsive-"));
@@ -329,7 +341,7 @@ async function run({width,height},dir,closed) {
   await page.addInitScript(dir=>{
     localStorage.setItem("forgecorp.ui.v1", JSON.stringify({dir}));
     window.shifts = [];
-    new PerformanceObserver(l=>{for(const s of l.getEntries()) if(!s.hadRecentInput) window.shifts.push([s.value,window.mode,s.startTime,s.sources.map(x=>x.node?.className?.toString().slice(0,40))])}).observe({type:"layout-shift",buffered:true});
+    new PerformanceObserver(l=>{for(const s of l.getEntries()) if(!s.hadRecentInput) window.shifts.push([s.value,window.mode,s.startTime,s.sources.map(x=>[x.node?.className?.toString().slice(0,40),x.previousRect.y,x.currentRect.y])])}).observe({type:"layout-shift",buffered:true});
   },dir);
   // Keep synthetic long thread names in this isolated browser context only.
   await page.route("**/api/threads",route=>route.request().method()==="POST"?
@@ -352,6 +364,20 @@ async function run({width,height},dir,closed) {
     await page.evaluate(()=>document.fonts.ready);
     await page.waitForTimeout(650);
     (report.startupShifts ??= {})[key]=await page.evaluate(()=>window.shifts.splice(0));
+    if(width>768){
+      const avatar = page.locator(".desktop-rail .rail-avatar");
+      await avatar.hover();
+      await page.waitForTimeout(295);
+      await avatar.click();
+      await page.waitForSelector(".profile-pop");
+      const menu=await page.locator(".profile-pop").evaluate(el=>{
+        const r=el.getBoundingClientRect();
+        return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight &&
+          el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      });
+      if(!menu) throw Error("Profile menu clipped or covered");
+      await avatar.click();
+    }
     if(width>=1180){
       await page.locator(".drawer-toggle").click();
       await page.waitForTimeout(350);
@@ -360,6 +386,7 @@ async function run({width,height},dir,closed) {
       await page.locator(".drawer-toggle").click();
       await page.locator(".drawer-head .icon-btn").click();
     }
+    await page.waitForTimeout(400);
     for(view of views) {
       await page.evaluate(v=>{window.mode=v},view);
       if(view==="settings"){
@@ -389,13 +416,13 @@ async function run({width,height},dir,closed) {
   } finally {
     report.cls[key]=await page.evaluate(()=>window.shifts);
     fs.writeFileSync(path.join(out,key+".json"),JSON.stringify(result));
-    console.error(key,result.failure||"done");
+    console.error(key,result.failure||"done",JSON.stringify(report.cls[key]),JSON.stringify(Object.entries(result).filter(([,m])=>m.issues?.length||m.small?.length||m.clipped?.length)));
     await page.close();
   }
 }
 try {
-  const queue=VIEWPORTS.flatMap(v=>["ltr","rtl"].flatMap(d=>(v.width===1440?[true,false]:[false]).map(c=>[v,d,c])));
-  await Promise.all(Array.from({length:4},async()=>{while(queue.length) await run(...queue.shift())}));
+  const queue=[...VIEWPORTS].sort((a,b)=>Number(b.width===1440)-Number(a.width===1440)).flatMap(v=>["ltr","rtl"].flatMap(d=>(v.width===1440?[false,true]:[false]).map(c=>[v,d,c])));
+  await Promise.all(Array.from({length:3},async()=>{while(queue.length) await run(...queue.shift())}));
 } finally { await browser.close(); }
 const entries=Object.entries(report.viewports);
 const metrics=entries.flatMap(([,views])=>Object.values(views).filter(v=>typeof v==="object"));
@@ -410,7 +437,7 @@ report.checks={
   fold:entries.filter(([k])=>parseInt(k)>=1280).every(([,r])=>r.boardroom?.fold?.[0]>=0 && r.boardroom.fold[1]<=0),
   contrast:report.colors?.length===16 && report.colors.every(c=>c.ratios.length && c.ratios.every(([,v])=>v>=4.5)),
   cls:entries.every(([k])=>report.cls[k]?.length===0),
-  jitter:Object.keys(report.jitter).length>0 && Object.values(report.jitter).every(s=>s.elements>0 && s.frames===33 && !s.changed && s.maxDelta===0)
+  jitter:Object.keys(report.jitter).length===views.length && Object.values(report.jitter).every(s=>s.elements>0 && s.frames===33 && !s.changed && s.maxDelta===0)
 };
 report.ok=Object.values(report.checks).every(Boolean);
 console.log(JSON.stringify(report,null,2));

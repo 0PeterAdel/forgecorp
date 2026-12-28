@@ -131,12 +131,12 @@ function Meter({ label, value, display, icon: Icon, percent }: {
     <div className="meter">
       <div className="meter-head">
         <span className="meter-label"><Icon size={13} strokeWidth={1.8} /> {label}</span>
-        <span className="meter-value">{display}</span>
+        <span className="meter-value" dir="ltr">{display}</span>
       </div>
       <div className="meter-track" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(width)}>
         <span className="meter-fill" style={{ width: `${width}%` }} />
       </div>
-      {value && <span className="meter-sub">{value}</span>}
+      {value && <span className="meter-sub" dir="ltr">{value}</span>}
     </div>
   );
 }
@@ -191,8 +191,8 @@ function OverviewTab({ telemetry, models, selectedChannel, messages }: {
         </div>
         <div className="stat-cell">
           <span className="eyebrow"><Timer size={12} strokeWidth={1.8} /> Uptime</span>
-          <strong>{formatUptime(telemetry?.uptime_seconds)}</strong>
-          <span className="muted tiny">host · RSS {formatMb(telemetry?.rss_mb)}</span>
+          <strong dir="ltr">{formatUptime(telemetry?.uptime_seconds)}</strong>
+          <span className="muted tiny" dir="ltr">host · RSS {formatMb(telemetry?.rss_mb)}</span>
         </div>
       </div>
 
@@ -202,7 +202,7 @@ function OverviewTab({ telemetry, models, selectedChannel, messages }: {
           icon={HardDrive}
           display={ram ? `${formatMb(ram.used_mb)} / ${formatMb(ram.total_mb)}` : "unavailable"}
           percent={ram?.percent ?? 0}
-          value={ram ? `${ram.percent}% used` : undefined}
+          value={ram ? `${ram.percent.toFixed(1)}% used` : undefined}
         />
         <Meter
           label="Active worktrees"

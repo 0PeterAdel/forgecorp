@@ -87,7 +87,7 @@ export function CatalogHubTab({
   useEffect(() => {
     const timer = window.setTimeout(() => {
       if (inputValue !== query) onQueryChange(inputValue);
-    }, 220);
+    }, 140);
     return () => window.clearTimeout(timer);
   }, [inputValue, query, onQueryChange]);
 
