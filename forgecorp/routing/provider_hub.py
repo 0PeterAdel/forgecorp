@@ -16,12 +16,18 @@ import httpx
 
 from forgecorp.core.db import Database, iso, parse_iso, utcnow
 from forgecorp.core.secrets import SecretBox, mask_secret
+from forgecorp.routing import provider_catalog
 
-PROVIDER_TYPES = (
+LEGACY_PROVIDER_TYPES = (
     "freellmapi", "gemini", "groq", "openrouter", "cerebras",
     "openai", "anthropic", "ollama", "custom",
 )
-ROTATION_STRATEGIES = ("priority", "round_robin", "random")
+PROVIDER_TYPES = tuple(dict.fromkeys([
+    *LEGACY_PROVIDER_TYPES,
+    *[entry["slug"] for entry in provider_catalog.PROVIDER_CATALOG],
+]))
+ROTATION_STRATEGIES = ("priority", "round_robin", "weighted", "least_latency")
+ALL_ROTATION_STRATEGIES = (*ROTATION_STRATEGIES, "random")
 
 PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
     "freellmapi": {
@@ -39,6 +45,16 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
     "ollama": {"name": "Ollama (local)", "base_url": "http://127.0.0.1:11434/v1", "key_hint": "", "auth": "none"},
     "custom": {"name": "Custom OpenAI-compatible", "base_url": "", "key_hint": "", "auth": "Bearer"},
 }
+for _catalog_entry in provider_catalog.PROVIDER_CATALOG:
+    if _catalog_entry["slug"] not in PROVIDER_PRESETS:
+        PROVIDER_PRESETS[_catalog_entry["slug"]] = {
+            "name": _catalog_entry["name"],
+            "base_url": _catalog_entry["default_base_url"],
+            "key_hint": _catalog_entry["key_hint"],
+            "auth": "Bearer" if _catalog_entry["protocol"] == "openai" else (
+                "x-api-key" if _catalog_entry["protocol"] == "anthropic" else (
+                    "x-goog-api-key" if _catalog_entry["protocol"] == "gemini" else "Bearer")),
+        }
 
 ENV_KEY_BY_TYPE = {
     "freellmapi": "FREELLMAPI_API_KEY",
@@ -94,14 +110,14 @@ async def probe_key(
     client: httpx.AsyncClient | None = None,
     timeout: float = 8.0,
 ) -> dict[str, Any]:
-    """Lightweight live probe against ``base_url/models`` for one key."""
+    """Lightweight live probe for one key (models listing or search root)."""
     base_url = str(channel.get("base_url") or "").strip()
     provider_type = str(channel.get("provider_type") or "custom")
     started = time.monotonic()
     if not base_url:
         return {"ok": False, "latency_ms": 0, "status_code": None, "error": "base_url is not configured", "models": []}
     headers = auth_headers(provider_type, secret)
-    url = _models_url(base_url)
+    url = base_url.rstrip("/") if provider_catalog.is_search_provider(provider_type) else _models_url(base_url)
     owned = client is None
     if client is None:
         client = httpx.AsyncClient(timeout=timeout)
@@ -113,7 +129,7 @@ async def probe_key(
         models: list[str] = []
         if not ok:
             error = f"http_{response.status_code}"
-        else:
+        elif not provider_catalog.is_search_provider(provider_type):
             try:
                 models = _extract_model_ids(response.json())
             except ValueError:
@@ -188,6 +204,19 @@ def key_preview(box: SecretBox, key_row: dict[str, Any]) -> str:
     return mask_secret(channel_secret(box, key_row))
 
 
+def key_status(key_row: dict[str, Any], cooldown_active: bool) -> str:
+    if not bool(key_row.get("enabled")):
+        return "disabled"
+    if cooldown_active:
+        return "cooling"
+    health = key_row.get("health_status") or "unknown"
+    if health == "ok":
+        return "healthy"
+    if health == "error":
+        return "error"
+    return "untested"
+
+
 def public_key(box: SecretBox, key_row: dict[str, Any]) -> dict[str, Any]:
     """Return a safe key payload: never includes secret or secret_ref."""
     now = utcnow()
@@ -198,21 +227,46 @@ def public_key(box: SecretBox, key_row: dict[str, Any]) -> dict[str, Any]:
             cooldown_active = parse_iso(str(cooldown_until)) > now
         except (TypeError, ValueError):
             cooldown_active = False
+    status = key_status(key_row, cooldown_active)
+    models = key_row.get("custom_models")
+    if not isinstance(models, list):
+        try:
+            import json as _json
+
+            models = _json.loads(str(key_row.get("custom_models_json") or "[]"))
+        except (TypeError, ValueError):
+            models = []
     payload = {
         "id": key_row["id"],
         "channel_id": key_row["channel_id"],
+        "provider_slug": key_row.get("provider_slug") or "",
         "label": key_row["label"],
         "masked": key_preview(box, key_row),
         "enabled": bool(key_row.get("enabled")),
+        "priority": int(key_row.get("priority") or 100),
+        "weight": int(key_row.get("weight") or 1),
+        "rotation_strategy": key_row.get("rotation_strategy") or "priority",
+        "protocol": key_row.get("protocol") or "",
+        "custom_base_url": key_row.get("custom_base_url") or "",
+        "custom_models": list(models or []),
+        "status": status,
         "health_status": key_row.get("health_status") or "unknown",
         "last_latency_ms": key_row.get("last_latency_ms"),
+        "latency_ms": key_row.get("last_latency_ms"),
         "last_error": key_row.get("last_error"),
         "cooldown_until": cooldown_until,
         "cooldown_active": cooldown_active,
         "requests_ok": int(key_row.get("requests_ok") or 0),
+        "ok_count": int(key_row.get("requests_ok") or 0),
         "requests_429": int(key_row.get("requests_429") or 0),
+        "rate_limit_429_count": int(key_row.get("requests_429") or 0),
         "requests_err": int(key_row.get("requests_err") or 0),
+        "error_count": int(key_row.get("requests_err") or 0),
         "last_used_at": key_row.get("last_used_at"),
+        "last_checked_at": key_row.get("last_checked_at"),
+        "quota_remaining_requests": key_row.get("quota_remaining_requests"),
+        "quota_remaining_tokens": key_row.get("quota_remaining_tokens"),
+        "quota_reset_at": key_row.get("quota_reset_at"),
         "created_at": key_row.get("created_at"),
         "updated_at": key_row.get("updated_at"),
     }
@@ -250,13 +304,13 @@ def public_channel(db: Database, box: SecretBox, channel: dict[str, Any]) -> dic
 
 
 def ensure_default_channel(db: Database, box: SecretBox) -> None:
-    """Seed a FreeLLMAPI channel on first run (env key stored encrypted)."""
+    """Seed the local model-pool channel on first run (env key stored encrypted)."""
     if db.list_provider_channels():
         return
     preset = PROVIDER_PRESETS["freellmapi"]
     base_url = os.environ.get("FREELLMAPI_BASE_URL", preset["base_url"])
     channel = db.create_provider_channel(
-        preset["name"],
+        "Local Model Pool",
         "freellmapi",
         base_url=base_url or preset["base_url"],
         priority=1,

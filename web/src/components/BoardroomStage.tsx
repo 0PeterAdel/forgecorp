@@ -138,10 +138,9 @@ export function BoardroomStage({
               type="button"
               className={`glass persona ${isSpeaking ? "speaking" : ""} ${isThinking ? "thinking" : ""} ${activeRole === persona.name ? "targeted" : ""}`}
               data-role={persona.name}
-              layout
               animate={isSpeaking ? { y: -3 } : { y: 0 }}
               whileTap={{ scale: 0.98 }}
-              transition={{ type: "spring", stiffness: 380, damping: 26 }}
+              transition={{ type: "tween", duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
               title={`${persona.persona ?? persona.display_name} · Click to mention`}
               aria-label={`${persona.display_name}: ${statusLabel}. Click to mention in composer.`}
               onClick={() => onMentionRole(persona.name)}

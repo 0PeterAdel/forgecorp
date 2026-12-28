@@ -63,7 +63,7 @@ export function ModelSelector({ models, selected, onSelect }: Props) {
   const visible = filtered.slice(0, 90);
   const label = selected ? `${selected.harness} · ${channelLabel(selected.model)}` : "Select model";
   const liveCount = models?.models_count ?? 0;
-  const sourceLabel = models?.source === "freellmapi" ? `${liveCount} live FreeLLMAPI models` : "Configured ladder models";
+  const sourceLabel = models?.source === "freellmapi" ? `${liveCount} live models` : "Configured ladder models";
 
   return (
     <div className="model-select" ref={wrapRef}>
@@ -126,7 +126,7 @@ export function ModelSelector({ models, selected, onSelect }: Props) {
             </div>
             <div className="model-list" role="listbox" aria-label="Available channels">
               {visible.length === 0 && (
-                <p className="empty-note">No model matches “{query}”. {models?.source !== "freellmapi" ? "Add FREELLMAPI_API_KEY to .env for the live catalog." : ""}</p>
+                <p className="empty-note">No model matches “{query}”. {models?.source !== "freellmapi" ? "Start the local model pool to load the live catalog." : ""}</p>
               )}
               {visible.map((channel) => {
                 const active = selected?.model === channel.model && selected?.harness === channel.harness;

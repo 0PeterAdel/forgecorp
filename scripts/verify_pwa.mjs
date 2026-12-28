@@ -27,15 +27,31 @@ const SHOTS = {
   mobileHome: "/tmp/forgecorp-mobile-home-390x844.png",
   mobileDrawer: "/tmp/forgecorp-mobile-drawer-390x844.png",
   desktopProvidersOpen: "/tmp/orx-desktop-providers-1440x900.png",
-  desktopProvidersClosed: "/tmp/orx-desktop-providers-drawer-open-1440x900.png",
-  desktopProvidersModal: "/tmp/orx-desktop-providers-modal-1440x900.png",
+  desktopProvidersDrawerClosed: "/tmp/orx-desktop-providers-drawer-closed-1440x900.png",
+  desktopProvidersModalKey: "/tmp/orx-desktop-providers-modal-key-1440x900.png",
+  desktopProvidersModalImport: "/tmp/orx-desktop-providers-modal-import-1440x900.png",
+  desktopProvidersModalCustom: "/tmp/orx-desktop-providers-modal-custom-1440x900.png",
+  desktopProvidersPool: "/tmp/orx-desktop-providers-pool-1440x900.png",
+  desktopProvidersQuota: "/tmp/orx-desktop-providers-quota-1440x900.png",
+  desktopProvidersUnified: "/tmp/orx-desktop-providers-unified-1440x900.png",
+  desktopProvidersAnthropic: "/tmp/orx-desktop-providers-anthropic-1440x900.png",
+  desktopProvidersClaudeMapping: "/tmp/orx-desktop-providers-claude-mapping-1440x900.png",
+  desktopProvidersAgents: "/tmp/orx-desktop-providers-agents-1440x900.png",
   desktopIntegrationsInstalled: "/tmp/orx-desktop-integrations-installed-1440x900.png",
   desktopIntegrationsClosed: "/tmp/orx-desktop-integrations-drawer-open-1440x900.png",
   desktopIntegrationsSkills: "/tmp/orx-desktop-integrations-skills-1440x900.png",
   desktopIntegrationsMcpModal: "/tmp/orx-desktop-integrations-mcp-modal-1440x900.png",
   desktopIntegrationsHub: "/tmp/orx-desktop-integrations-hub-1440x900.png",
   mobileProviders: "/tmp/orx-mobile-providers-390x844.png",
+  mobileProvidersPool: "/tmp/orx-mobile-providers-pool-390x844.png",
   mobileProvidersModal: "/tmp/orx-mobile-providers-modal-390x844.png",
+  mobileProvidersModalImport: "/tmp/orx-mobile-providers-modal-import-390x844.png",
+  mobileProvidersModalCustom: "/tmp/orx-mobile-providers-modal-custom-390x844.png",
+  mobileProvidersQuota: "/tmp/orx-mobile-providers-quota-390x844.png",
+  mobileProvidersUnified: "/tmp/orx-mobile-providers-unified-390x844.png",
+  mobileProvidersAnthropic: "/tmp/orx-mobile-providers-anthropic-390x844.png",
+  mobileProvidersClaudeMapping: "/tmp/orx-mobile-providers-claude-mapping-390x844.png",
+  mobileProvidersAgents: "/tmp/orx-mobile-providers-agents-390x844.png",
   mobileIntegrationsInstalled: "/tmp/orx-mobile-integrations-installed-390x844.png",
   mobileIntegrationsSkills: "/tmp/orx-mobile-integrations-skills-390x844.png",
   mobileIntegrationsHub: "/tmp/orx-mobile-integrations-hub-390x844.png",
@@ -113,6 +129,37 @@ async function shot(page, file) {
 
 async function overflowX(page) {
   return page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+}
+
+async function measureJitter(page, selectors) {
+  await page.waitForTimeout(800);
+  const frames = 33;
+  const series = selectors.map(() => []);
+  for (let i = 0; i < frames; i += 1) {
+    const sample = await page.evaluate((sels) => sels.map((sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      const rect = el.getBoundingClientRect();
+      return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    }), selectors);
+    sample.forEach((box, idx) => series[idx].push(box));
+    if (i < frames - 1) await page.waitForTimeout(250);
+  }
+  const items = selectors.map((sel, idx) => {
+    const boxes = series[idx];
+    const found = boxes.filter(Boolean);
+    if (found.length !== frames) {
+      return { selector: sel, frames: found.length, missing: frames - found.length, dx: -1, dy: -1, dw: -1, dh: -1, ok: false };
+    }
+    const delta = (values) => Math.round((Math.max(...values) - Math.min(...values)) * 1000) / 1000;
+    const dx = delta(found.map((b) => b.x));
+    const dy = delta(found.map((b) => b.y));
+    const dw = delta(found.map((b) => b.width));
+    const dh = delta(found.map((b) => b.height));
+    return { selector: sel, frames: found.length, dx, dy, dw, dh, ok: dx === 0 && dy === 0 && dw === 0 && dh === 0 };
+  });
+  const maxDelta = Math.max(0, ...items.flatMap((item) => [item.dx, item.dy, item.dw, item.dh]));
+  return { ok: items.every((item) => item.ok), maxDelta, items };
 }
 
 try {
@@ -388,128 +435,305 @@ try {
   await desktop.waitForSelector(".drawer.open", { timeout: 5000 });
 
   await desktop.locator('.desktop-rail .rail-btn[aria-label="Providers"]').click();
-  await desktop.waitForSelector(".providers-view .kpi-card", { timeout: 10000 });
   await desktop.waitForSelector(".providers-view .prov-card", { timeout: 10000 });
-  await desktop.waitForFunction(() => document.querySelectorAll(".providers-view .kpi-card").length === 4, null, { timeout: 6000 });
+  await desktop.waitForSelector('.providers-view [data-provider-section="search"] .prov-card', { timeout: 10000 });
+  await desktop.waitForSelector('.providers-view [data-provider-section="models"] .prov-card', { timeout: 10000 });
+  await desktop.waitForFunction(() => {
+    const imgs = [...document.querySelectorAll(".providers-view .prov-card img.brand-logo")];
+    return imgs.length >= 45 && imgs.every((img) => img.complete && img.naturalWidth > 0);
+  }, null, { timeout: 12000 }).catch(() => {});
   await desktop.waitForTimeout(500);
 
-  const providersBase = await desktop.evaluate(() => ({
-    railActive: document.querySelector('.desktop-rail .rail-btn[aria-label="Providers"]')?.classList.contains("active") === true,
-    kpis: [...document.querySelectorAll(".providers-view .kpi-card")].map((el) => ({
-      key: el.getAttribute("data-kpi"),
-      label: el.querySelector(".kpi-label")?.textContent?.trim(),
-      value: el.querySelector(".kpi-value")?.textContent?.trim(),
-    })),
-    cards: document.querySelectorAll(".providers-view .prov-card").length,
-    nativeSelects: document.querySelectorAll(".providers-view select").length,
-    rotationSelects: document.querySelectorAll(".providers-view .prov-rotation .glass-select").length,
-    routerSelect: Boolean(document.querySelector(".providers-view .router-card .glass-select")),
-    scrollbarWidth: getComputedStyle(document.querySelector(".canvas-body")).scrollbarWidth,
-    overflowX: document.documentElement.scrollWidth - window.innerWidth,
-  }));
-
-  const provCard = desktop.locator(".prov-card").first();
-  const provName = await provCard.getAttribute("data-provider-name");
-  const poolToggle = provCard.locator(".prov-pool-toggle");
-  if ((await poolToggle.getAttribute("aria-expanded")) !== "true") {
-    await poolToggle.click();
-  }
-  await desktop.waitForSelector(".prov-card .prov-pool", { timeout: 5000 });
-  await desktop.waitForTimeout(350);
-
-  // Add a real key to the multi-key pool: masked in UI, never echoed raw by the API.
-  const qaProviderSecret = "qa-secret-key-1234";
-  await provCard.locator(".prov-add-key-label input").fill("QA Pool Key");
-  await provCard.locator(".prov-add-key-secret input").fill(qaProviderSecret);
-  await provCard.locator(".prov-add-key-btn").click();
-  const poolRow = provCard.locator(".prov-key-row", { hasText: "QA Pool Key" });
-  await poolRow.waitFor({ timeout: 10000 });
-  await desktop.waitForTimeout(350);
-  const poolInfo = await desktop.evaluate(async (secret) => {
-    const row = [...document.querySelectorAll(".prov-key-row")].find((el) => el.textContent?.includes("QA Pool Key"));
-    const apiText = await fetch("/api/providers").then((r) => r.text());
+  const providersBase = await desktop.evaluate(() => {
+    const view = document.querySelector(".providers-view");
+    const tabs = [...document.querySelectorAll(".providers-view .prov-tab")].map((el) => ({
+      key: el.getAttribute("data-tab"),
+      label: el.querySelector(".int-tab-inner")?.textContent?.trim(),
+      active: el.classList.contains("active"),
+    }));
+    const text = view?.innerText ?? "";
     return {
-      mask: row?.querySelector(".prov-key-mask")?.textContent?.trim() ?? "",
-      rawSecretInDom: document.body.innerText.includes(secret),
-      rawSecretInApi: apiText.includes(secret),
-      healthChip: row?.querySelector(".prov-key-health")?.textContent?.trim() ?? "",
+      railActive: document.querySelector('.desktop-rail .rail-btn[aria-label="Providers"]')?.classList.contains("active") === true,
+      stats: document.querySelector(".providers-view [data-provider-stats]")?.textContent?.trim() ?? "",
+      tabs,
+      activeTab: document.querySelector(".providers-view .prov-tab.active")?.getAttribute("data-tab"),
+      nativeSelects: document.querySelectorAll(".providers-view select").length,
+      cards: document.querySelectorAll(".providers-view .prov-card").length,
+      searchSection: Boolean(document.querySelector('.providers-view [data-provider-section="search"]')),
+      modelsSection: Boolean(document.querySelector('.providers-view [data-provider-section="models"]')),
+      searchCards: document.querySelectorAll('.providers-view [data-provider-section="search"] .prov-card').length,
+      modelsCards: document.querySelectorAll('.providers-view [data-provider-section="models"] .prov-card').length,
+      searchSubtitle: document.querySelector('.providers-view [data-provider-section="search"] .prov-section-sub')?.textContent?.trim() ?? "",
+      banner: Boolean(document.querySelector(".providers-view .prov-banner")),
+      bannerText: document.querySelector(".providers-view .prov-banner-copy")?.textContent?.trim() ?? "",
+      headerActions: {
+        checkAll: Boolean(document.querySelector(".prov-check-all-btn")),
+        exportBtn: Boolean(document.querySelector(".prov-export-btn")),
+        addKey: Boolean(document.querySelector(".add-key-btn")),
+      },
+      brandLogos: document.querySelectorAll(".providers-view .prov-card img.brand-logo").length,
+      brandLogosBroken: [...document.querySelectorAll(".providers-view .prov-card img.brand-logo")]
+        .filter((img) => !img.complete || img.naturalWidth <= 0).length,
+      freeLlmapiBranding: /freellmapi/i.test(text),
+      scrollbarWidth: getComputedStyle(document.querySelector(".canvas-body")).scrollbarWidth,
+      overflowX: document.documentElement.scrollWidth - window.innerWidth,
     };
-  }, qaProviderSecret);
+  });
   await shot(desktop, SHOTS.desktopProvidersOpen);
 
+  // Drawer closed capture for the providers page.
   await desktop.locator(".topbar .drawer-toggle").click();
   await desktop.waitForFunction(() => !document.querySelector(".drawer.open"), null, { timeout: 5000 });
   await desktop.waitForTimeout(450);
-  await shot(desktop, SHOTS.desktopProvidersClosed);
+  await shot(desktop, SHOTS.desktopProvidersDrawerClosed);
   await desktop.locator(".topbar .drawer-toggle").click();
   await desktop.waitForSelector(".drawer.open", { timeout: 5000 });
   await desktop.waitForTimeout(350);
 
-  // Rotation GlassSelect: portaled menu, 3 strategies, real PUT + reload.
-  const rotationTrigger = provCard.locator(".prov-rotation .glass-select-trigger");
-  await rotationTrigger.click();
-  await desktop.waitForSelector(".glass-select-menu", { timeout: 4000 });
-  await desktop.waitForTimeout(260);
-  const rotationMenu = await desktop.evaluate(() => {
-    const menu = document.querySelector(".glass-select-menu");
-    const rect = menu.getBoundingClientRect();
-    return {
-      portalToBody: menu.parentElement === document.body,
-      options: [...menu.querySelectorAll(".glass-select-option")].map((el) => el.textContent?.trim()),
-      inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
-    };
-  });
-  const rotationResponse = desktop.waitForResponse((r) => /\/api\/providers\/\d+$/.test(new URL(r.url()).pathname) && r.request().method() === "PUT", { timeout: 8000 });
-  await desktop.locator(".glass-select-menu .glass-select-option", { hasText: "Round robin" }).click();
-  await rotationResponse;
-  await desktop.waitForFunction(() => !document.querySelector(".glass-select-menu"), null, { timeout: 4000 });
-  await desktop.waitForFunction(() => document.querySelector(".prov-card .prov-rotation .glass-select-trigger")?.textContent?.includes("Round robin"), null, { timeout: 8000 });
-  const rotationRoundRobin = (await rotationTrigger.textContent())?.trim();
-  await rotationTrigger.click();
-  await desktop.waitForSelector(".glass-select-menu", { timeout: 4000 });
-  const restoreResponse = desktop.waitForResponse((r) => /\/api\/providers\/\d+$/.test(new URL(r.url()).pathname) && r.request().method() === "PUT", { timeout: 8000 });
-  await desktop.locator(".glass-select-menu .glass-select-option", { hasText: "Priority" }).click();
-  await restoreResponse;
-  await desktop.waitForFunction(() => !document.querySelector(".glass-select-menu"), null, { timeout: 4000 });
-  await desktop.waitForFunction(() => document.querySelector(".prov-card .prov-rotation .glass-select-trigger")?.textContent?.includes("Priority"), null, { timeout: 8000 });
-  const rotationRestored = (await rotationTrigger.textContent())?.trim();
-
-  // Remove the QA key so the pool returns to its original state.
-  await poolRow.locator(".prov-key-delete").click();
-  await desktop.waitForFunction(() => ![...document.querySelectorAll(".prov-key-row")].some((el) => el.textContent?.includes("QA Pool Key")), null, { timeout: 8000 });
-
-  // Add Provider modal: presets, custom GlassSelect, real create + delete.
-  await desktop.locator(".add-provider-btn").click();
+  // Add key modal: all three tabs (provider key, import preview, custom endpoint).
+  await desktop.locator(".add-key-btn").click();
   await desktop.waitForSelector(".glass-modal", { timeout: 5000 });
-  await desktop.waitForTimeout(350);
-  const providerModalInfo = await desktop.evaluate(() => {
+  await desktop.waitForTimeout(400);
+  const addKeyModalBase = await desktop.evaluate(() => {
     const modal = document.querySelector(".glass-modal");
     const rect = modal.getBoundingClientRect();
     return {
       title: modal.querySelector(".glass-modal-head h2")?.textContent?.trim(),
-      presets: document.querySelectorAll(".glass-modal .preset-chip").length,
+      tabs: [...modal.querySelectorAll(".prov-modal-tab")].map((el) => ({ key: el.getAttribute("data-add-tab"), label: el.textContent?.trim() })),
+      activeTab: modal.querySelector(".prov-modal-tab.active")?.getAttribute("data-add-tab"),
+      pickerItems: modal.querySelectorAll(".prov-picker-item").length,
+      brandLogos: modal.querySelectorAll(".prov-picker-item img.brand-logo").length,
+      brandLogosBroken: [...modal.querySelectorAll(".prov-picker-item img.brand-logo")]
+        .filter((img) => !img.complete || img.naturalWidth <= 0).length,
+      hideAddedChecked: modal.querySelector('input[aria-label="Hide added providers"]')?.checked === true,
+      pasteSeveral: Boolean(modal.querySelector(".prov-paste-toggle")),
       nativeSelects: modal.querySelectorAll("select").length,
       glassSelects: modal.querySelectorAll(".glass-select").length,
       inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
       portalToBody: modal.closest(".glass-modal-backdrop")?.parentElement === document.body,
     };
   });
-  await desktop.locator(".glass-modal .preset-chip", { hasText: "Custom" }).click();
-  await shot(desktop, SHOTS.desktopProvidersModal);
-  await desktop.locator('.glass-modal input[aria-label="Provider name"]').fill("QA Custom Provider");
-  await desktop.locator('.glass-modal input[aria-label="Base URL"]').fill("http://127.0.0.1:9/v1");
-  const createResponse = desktop.waitForResponse((r) => new URL(r.url()).pathname === "/api/providers" && r.request().method() === "POST", { timeout: 8000 });
-  await desktop.locator(".glass-modal .create-provider-submit").click();
-  const created = await createResponse;
+  await desktop.locator('.prov-picker-item[data-picker-slug="groq"]').click();
+  await desktop.locator('.glass-modal input[aria-label="API key"]').fill("qa-groq-secret-1234");
+  await desktop.locator('.glass-modal input[aria-label="Account label"]').fill("QA Groq Account");
+  await desktop.waitForTimeout(250);
+  await shot(desktop, SHOTS.desktopProvidersModalKey);
+
+  // Import file tab: real dry-run preview from a .env bundle.
+  await desktop.locator('.prov-modal-tab[data-add-tab="import"]').click();
+  await desktop.waitForSelector(".prov-import-drop", { timeout: 5000 });
+  const qaImportPath = "/tmp/orx-qa-import.env";
+  fs.writeFileSync(qaImportPath, "CEREBRAS_API_KEY=qa-import-secret-9876\n", "utf8");
+  await desktop.locator('.glass-modal input[aria-label="Choose key bundle file"]').setInputFiles(qaImportPath);
+  await desktop.waitForSelector(".prov-preview-row", { timeout: 8000 });
+  await desktop.waitForTimeout(350);
+  const importTabInfo = await desktop.evaluate(() => {
+    const modal = document.querySelector(".glass-modal");
+    return {
+      activeTab: modal.querySelector(".prov-modal-tab.active")?.getAttribute("data-add-tab"),
+      previewRows: modal.querySelectorAll(".prov-preview-row").length,
+      previewText: modal.querySelector(".prov-preview")?.textContent?.trim() ?? "",
+      rawSecretInDom: document.body.innerText.includes("qa-import-secret-9876"),
+      previewBrandLogo: Boolean(modal.querySelector(".prov-preview-row img.brand-logo")),
+      nativeSelects: modal.querySelectorAll("select").length,
+    };
+  });
+  await shot(desktop, SHOTS.desktopProvidersModalImport);
+  try { fs.unlinkSync(qaImportPath); } catch (_) { /* ignore */ }
+
+  // Custom endpoint tab.
+  await desktop.locator('.prov-modal-tab[data-add-tab="custom"]').click();
+  await desktop.waitForSelector('.glass-modal input[aria-label="Endpoint name"]', { timeout: 5000 });
+  await desktop.waitForTimeout(300);
+  const customTabInfo = await desktop.evaluate(() => {
+    const modal = document.querySelector(".glass-modal");
+    return {
+      activeTab: modal.querySelector(".prov-modal-tab.active")?.getAttribute("data-add-tab"),
+      fields: modal.querySelectorAll(".modal-form-grid input").length,
+      glassSelects: modal.querySelectorAll(".glass-select").length,
+      protocolLabel: modal.querySelector(".glass-select-trigger")?.textContent?.trim(),
+      nativeSelects: modal.querySelectorAll("select").length,
+    };
+  });
+  await shot(desktop, SHOTS.desktopProvidersModalCustom);
+
+  // Return to Provider key tab and add the Groq key for real.
+  await desktop.locator('.prov-modal-tab[data-add-tab="key"]').click();
+  await desktop.waitForSelector('.prov-picker-item.active', { timeout: 5000 });
+  const addKeyResponse = desktop.waitForResponse((r) => new URL(r.url()).pathname === "/api/providers/keys" && r.request().method() === "POST", { timeout: 8000 });
+  await desktop.locator(".add-key-submit").click();
+  const addKeyRes = await addKeyResponse;
   await desktop.waitForFunction(() => !document.querySelector(".glass-modal"), null, { timeout: 6000 });
-  const qaProvCard = desktop.locator('.prov-card[data-provider-name="QA Custom Provider"]');
-  await qaProvCard.waitFor({ timeout: 8000 });
-  const providerCreated = (created.status() === 200 || created.status() === 201) && (await qaProvCard.count()) === 1;
-  const qaProvCountBeforeDelete = await qaProvCard.count();
-  const deleteProvResponse = desktop.waitForResponse((r) => /\/api\/providers\/\d+$/.test(new URL(r.url()).pathname) && r.request().method() === "DELETE", { timeout: 8000 });
-  await qaProvCard.locator(".prov-delete").click();
-  await deleteProvResponse;
-  await desktop.waitForFunction(() => !document.querySelector('.prov-card[data-provider-name="QA Custom Provider"]'), null, { timeout: 8000 });
+  await desktop.waitForFunction(() => (document.querySelector('.prov-card[data-provider-slug="groq"] .prov-stats')?.textContent ?? "").includes("1 key"), null, { timeout: 10000 });
+
+  // Expand the multi-account pool on the Groq card and verify masking + rotation menu.
+  await desktop.locator('.providers-view [data-provider-section="models"]').scrollIntoViewIfNeeded();
+  const groqCard = desktop.locator('.prov-card[data-provider-slug="groq"]');
+  const poolToggle = groqCard.locator(".prov-pool-toggle");
+  if ((await poolToggle.getAttribute("aria-expanded")) !== "true") await poolToggle.click();
+  await groqCard.locator(".prov-pool").waitFor({ timeout: 5000 });
+  await groqCard.locator('.prov-key-row[data-account-label="QA Groq Account"]').waitFor({ timeout: 8000 });
+  await desktop.waitForTimeout(400);
+  const poolInfo = await desktop.evaluate(async (secret) => {
+    const row = document.querySelector('.prov-key-row[data-account-label="QA Groq Account"]');
+    const apiText = await fetch("/api/providers/overview").then((r) => r.text());
+    const exportText = await fetch("/api/providers/export").then((r) => r.text());
+    return {
+      mask: row?.querySelector(".prov-key-mask")?.textContent?.trim() ?? "",
+      rawSecretInDom: document.body.innerText.includes(secret),
+      rawSecretInApi: apiText.includes(secret),
+      rawSecretInExport: exportText.includes(secret),
+      healthChip: row?.querySelector(".prov-key-health")?.textContent?.trim() ?? "",
+      inlineKeyStats: row?.querySelectorAll(".prov-key-stats span").length ?? 0,
+      cooldownClearButton: Boolean(row?.querySelector(".prov-clear-cooldown-btn")),
+    };
+  }, "qa-groq-secret-1234");
+  await shot(desktop, SHOTS.desktopProvidersPool);
+
+  const rotationTrigger = groqCard.locator(".prov-pool .prov-rotation .glass-select-trigger");
+  await rotationTrigger.click();
+  await desktop.waitForSelector(".glass-select-menu", { timeout: 4000 });
+  await desktop.waitForTimeout(280);
+  const rotationMenu = await desktop.evaluate(() => {
+    const menu = document.querySelector(".glass-select-menu");
+    const rect = menu.getBoundingClientRect();
+    return {
+      portalToBody: menu.parentElement === document.body,
+      options: [...menu.querySelectorAll(".glass-select-option")].map((el) => el.textContent?.trim()),
+      zIndex: Number(getComputedStyle(menu).zIndex),
+      inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
+    };
+  });
+  const rotationResponse = desktop.waitForResponse((r) => new URL(r.url()).pathname === "/api/providers/groq" && r.request().method() === "PATCH", { timeout: 8000 });
+  await desktop.locator(".glass-select-menu .glass-select-option", { hasText: "Round-Robin" }).click();
+  await rotationResponse;
+  await desktop.waitForFunction(() => !document.querySelector(".glass-select-menu"), null, { timeout: 4000 });
+  await desktop.waitForFunction(() => document.querySelector('.prov-card[data-provider-slug="groq"] .prov-pool .prov-rotation .glass-select-trigger')?.textContent?.includes("Round-Robin"), null, { timeout: 8000 });
+  const rotationRoundRobin = (await groqCard.locator(".prov-pool .prov-rotation .glass-select-trigger").textContent())?.trim();
+  await groqCard.locator(".prov-pool .prov-rotation .glass-select-trigger").click();
+  await desktop.waitForSelector(".glass-select-menu", { timeout: 4000 });
+  const restoreResponse = desktop.waitForResponse((r) => new URL(r.url()).pathname === "/api/providers/groq" && r.request().method() === "PATCH", { timeout: 8000 });
+  await desktop.locator(".glass-select-menu .glass-select-option", { hasText: "Priority" }).click();
+  await restoreResponse;
+  await desktop.waitForFunction(() => !document.querySelector(".glass-select-menu"), null, { timeout: 4000 });
+  await desktop.waitForFunction(() => document.querySelector('.prov-card[data-provider-slug="groq"] .prov-pool .prov-rotation .glass-select-trigger')?.textContent?.includes("Priority"), null, { timeout: 8000 });
+  const rotationRestored = (await groqCard.locator(".prov-pool .prov-rotation .glass-select-trigger").textContent())?.trim();
+
+  // Agents tab: unified key bar, all 23 coding agents, official logos, Claude mapping modal.
+  await desktop.locator('.prov-tab[data-tab="agents"]').click();
+  await desktop.waitForSelector(".agent-card", { timeout: 10000 });
+  await desktop.waitForFunction(() => document.querySelectorAll(".agent-card").length === 23, null, { timeout: 10000 });
+  await desktop.waitForFunction(() => {
+    const imgs = [...document.querySelectorAll(".agents-panel .agent-card img.brand-logo")];
+    return imgs.length === 23 && imgs.every((img) => img.complete && img.naturalWidth > 0);
+  }, null, { timeout: 12000 }).catch(() => {});
+  await desktop.waitForFunction(() => (document.querySelector(".agent-key-value")?.textContent ?? "").startsWith("orx_"), null, { timeout: 8000 });
+  await desktop.waitForTimeout(450);
+  const agentsTabInfo = await desktop.evaluate(() => {
+    const panel = document.querySelector(".agents-panel");
+    const cards = [...panel.querySelectorAll(".agent-card")];
+    const keyValue = panel.querySelector(".agent-key-value")?.textContent?.trim() ?? "";
+    return {
+      activeTab: document.querySelector(".prov-tab.active")?.getAttribute("data-tab"),
+      cards: cards.length,
+      names: cards.map((el) => el.querySelector(".agent-title strong")?.textContent?.trim()),
+      uniqueNames: new Set(cards.map((el) => el.querySelector(".agent-title strong")?.textContent?.trim())).size,
+      quickStart: Boolean(panel.querySelector(".agent-quickstart-line")),
+      quickStartLine: panel.querySelector(".agent-quickstart-line")?.textContent?.trim() ?? "",
+      revealToggle: Boolean(panel.querySelector(".agent-key-show-btn")),
+      unifiedBar: Boolean(panel.querySelector(".agent-unified-bar")),
+      barBaseUrl: panel.querySelector(".agent-base-url")?.textContent?.trim() ?? "",
+      barMasked: keyValue,
+      barShow: Boolean(panel.querySelector(".agent-key-show-btn")),
+      barCopy: Boolean(panel.querySelector(".agent-key-copy-btn")),
+      barRegenerate: Boolean(panel.querySelector(".agent-key-regenerate-btn")),
+      brandLogos: panel.querySelectorAll(".agent-card img.brand-logo").length,
+      brandLogosBroken: [...panel.querySelectorAll(".agent-card img.brand-logo")]
+        .filter((img) => !img.complete || img.naturalWidth <= 0).length,
+      claudeMappingBtn: Boolean(panel.querySelector('.agent-card[data-agent-slug="claude-code"] .claude-mapping-btn')),
+      docsLinks: panel.querySelectorAll(".agent-docs").length,
+      setupBlocks: panel.querySelectorAll(".agent-card .prov-code-box").length,
+      maskedKeyShown: cards.every((card) => ([...card.querySelectorAll(".agent-manual-val")].pop()?.textContent ?? "").includes("...")),
+      nativeSelects: panel.querySelectorAll("select").length,
+      freeLlmapiBranding: /freellmapi/i.test(panel.innerText),
+      overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  await shot(desktop, SHOTS.desktopProvidersAgents);
+
+  // Claude Code card -> Model Mapping (Anthropic Bridge) modal.
+  await desktop.locator('.agent-card[data-agent-slug="claude-code"] .claude-mapping-btn').click();
+  await desktop.waitForSelector(".glass-modal .anthropic-card", { timeout: 8000 });
+  await desktop.waitForTimeout(400);
+  const anthropicBridgeInfo = await desktop.evaluate(() => {
+    const modal = document.querySelector(".glass-modal");
+    const rect = modal.getBoundingClientRect();
+    return {
+      aliasRows: modal.querySelectorAll(".anthropic-alias-row").length,
+      aliasSelects: modal.querySelectorAll(".anthropic-alias-row .glass-select").length,
+      baseUrl: modal.querySelector(".anthropic-base-url")?.textContent?.trim() ?? "",
+      snippets: modal.querySelectorAll(".prov-code-box").length,
+      nativeSelects: modal.querySelectorAll("select").length,
+      inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
+    };
+  });
+  await shot(desktop, SHOTS.desktopProvidersClaudeMapping);
+  const aliasTrigger = desktop.locator('.anthropic-alias-row[data-alias="claude-opus"] .glass-select-trigger');
+  await aliasTrigger.click();
+  await desktop.waitForSelector(".glass-select-menu", { timeout: 4000 });
+  await desktop.waitForTimeout(250);
+  const aliasMenuInfo = await desktop.evaluate(() => {
+    const menu = document.querySelector(".glass-select-menu");
+    const rect = menu.getBoundingClientRect();
+    return {
+      portalToBody: menu.parentElement === document.body,
+      options: menu.querySelectorAll(".glass-select-option").length,
+      zIndex: Number(getComputedStyle(menu).zIndex),
+      inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
+    };
+  });
+  await desktop.keyboard.press("Escape");
+  await desktop.waitForFunction(() => !document.querySelector(".glass-select-menu"), null, { timeout: 4000 });
+  await desktop.locator('.glass-modal .icon-btn[aria-label^="Close "]').first().click();
+  await desktop.waitForFunction(() => !document.querySelector(".glass-modal"), null, { timeout: 5000 });
+
+  // Unified key reveal on agents via the endpoint bar.
+  const agentsRevealResponse = desktop.waitForResponse((r) => new URL(r.url()).pathname === "/api/providers/agents" && new URL(r.url()).searchParams.get("reveal") === "true", { timeout: 8000 });
+  await desktop.locator(".agent-key-show-btn").click();
+  await agentsRevealResponse;
+  await desktop.waitForFunction(() => {
+    const value = document.querySelector(".agent-card .agent-manual-row:nth-child(2) .agent-manual-val")?.textContent ?? "";
+    return value.startsWith("orx_") && !value.includes("...");
+  }, null, { timeout: 8000 });
+  const agentsRevealed = await desktop.evaluate(() => {
+    const values = [...document.querySelectorAll(".agent-card")].map((card) => [...card.querySelectorAll(".agent-manual-val")].pop()?.textContent ?? "");
+    const barKey = document.querySelector(".agent-key-value")?.textContent ?? "";
+    return {
+      allRevealed: values.length === 23 && values.every((value) => value.startsWith("orx_") && !value.includes("...")),
+      barRevealed: barKey.startsWith("orx_") && !barKey.includes("..."),
+    };
+  });
+  const agentsHideResponse = desktop.waitForResponse((r) => new URL(r.url()).pathname === "/api/providers/agents" && new URL(r.url()).searchParams.get("reveal") !== "true", { timeout: 8000 });
+  await desktop.locator(".agent-key-show-btn").click();
+  await agentsHideResponse;
+  await desktop.waitForFunction(() => {
+    const value = document.querySelector(".agent-card .agent-manual-row:nth-child(2) .agent-manual-val")?.textContent ?? "";
+    return value.includes("...");
+  }, null, { timeout: 8000 });
+
+  // Cleanup: remove the QA Groq channel so live state returns to the seeded pool only.
+  const cleanupProviders = await desktop.evaluate(async () => {
+    const overview = await fetch("/api/providers/overview").then((r) => r.json());
+    const groq = overview.providers.find((item) => item.slug === "groq");
+    let deleted = false;
+    if (groq?.channel_id) {
+      const res = await fetch(`/api/providers/${groq.channel_id}`, { method: "DELETE" });
+      deleted = res.ok;
+    }
+    const after = await fetch("/api/providers/overview").then((r) => r.json());
+    const groqAfter = after.providers.find((item) => item.slug === "groq");
+    return { deleted, groqKeyCountAfter: groqAfter?.key_count ?? -1, groqConfiguredAfter: groqAfter?.configured ?? null };
+  });
 
   await desktop.locator('.desktop-rail .rail-btn[aria-label="Integrations"]').click();
   await desktop.waitForSelector(".integrations-view .int-tabs", { timeout: 10000 });
@@ -543,7 +767,13 @@ try {
   // Inspect tools drawer from the internal installed MCP server.
   await desktop.locator('.installed-card[data-install-kind="mcp"]').first().locator(".installed-actions .btn", { hasText: "Inspect Tools" }).click();
   await desktop.waitForSelector(".int-tools-drawer", { timeout: 5000 });
-  await desktop.waitForTimeout(350);
+  await desktop.waitForFunction(() => {
+    const drawer = document.querySelector(".int-tools-drawer");
+    if (!drawer) return false;
+    const rect = drawer.getBoundingClientRect();
+    return rect.right <= window.innerWidth + 1 && rect.left >= 0;
+  }, null, { timeout: 5000 });
+  await desktop.waitForTimeout(250);
   const inspectInfo = await desktop.evaluate(() => {
     const drawer = document.querySelector(".int-tools-drawer");
     const rect = drawer.getBoundingClientRect();
@@ -755,17 +985,69 @@ try {
   await desktop.locator('.glass-modal .icon-btn[aria-label^="Close "]').click();
   await desktop.waitForFunction(() => !document.querySelector(".glass-modal"), null, { timeout: 5000 });
 
+  // Stability / anti-jitter: sample bounding boxes over live polling cycles across pages.
+  const jitter = {};
+  await desktop.locator('.desktop-rail .rail-btn[aria-label="Providers"]').click();
+  await desktop.waitForSelector(".providers-view .prov-tab", { timeout: 8000 });
+  await desktop.locator('.prov-tab[data-tab="agents"]').click();
+  await desktop.waitForSelector('.agent-card[data-agent-slug="codex"]', { timeout: 10000 });
+  await desktop.waitForFunction(() => {
+    const imgs = [...document.querySelectorAll(".agents-panel .agent-card img.brand-logo")];
+    return imgs.length === 23 && imgs.every((img) => img.complete && img.naturalWidth > 0);
+  }, null, { timeout: 10000 }).catch(() => {});
+  jitter.agents = await measureJitter(desktop, [
+    '.agent-card[data-agent-slug="codex"]',
+    '.agent-card[data-agent-slug="claude-code"]',
+    '.agent-card[data-agent-slug="cline"]',
+    '.agent-unified-bar',
+  ]);
+  await desktop.locator('.prov-tab[data-tab="providers"]').click();
+  await desktop.waitForSelector('.prov-card[data-provider-slug="groq"]', { timeout: 10000 });
+  if (!(await desktop.locator(".drawer.open").count())) {
+    await desktop.locator(".topbar .drawer-toggle").click();
+    await desktop.waitForSelector(".drawer.open", { timeout: 5000 });
+  }
+  await desktop.locator('.drawer-tab', { hasText: "Overview" }).click();
+  await desktop.waitForSelector(".drawer.open .metric-block", { timeout: 6000 });
+  jitter.providers = await measureJitter(desktop, [
+    '.prov-card[data-provider-slug="groq"]',
+    '.prov-card[data-provider-slug="openai"]',
+    '.prov-card[data-provider-slug="freellmapi"]',
+    '.drawer.open .metric-block',
+  ]);
+  await desktop.locator('.desktop-rail .rail-btn[aria-label="Integrations"]').click();
+  await desktop.waitForSelector(".installed-card", { timeout: 10000 });
+  jitter.integrations = await measureJitter(desktop, [
+    '.installed-card',
+    '.int-tabs',
+    '.drawer.open .metric-block',
+    '.drawer.open .stat-cell',
+  ]);
+  await desktop.locator('.desktop-rail .rail-btn[aria-label="New thread"]').click();
+  await desktop.waitForSelector(".home .hero-logo", { timeout: 10000 });
+  jitter.home = await measureJitter(desktop, [
+    '.home .hero-logo',
+    '.quick-pill',
+    '.drawer.open .metric-block',
+  ]);
+  const jitterOk = Object.values(jitter).every((page) => page.ok === true && page.maxDelta === 0);
+  report.desktop.jitter = jitter;
+
   report.desktop.providers = {
     base: providersBase,
-    name: provName,
+    addKeyModal: addKeyModalBase,
+    importTab: importTabInfo,
+    customTab: customTabInfo,
+    addKeyStatus: addKeyRes.status(),
     pool: poolInfo,
     rotationMenu,
     rotationRoundRobin,
     rotationRestored,
-    modal: providerModalInfo,
-    createdStatus: created.status(),
-    providerCreated,
-    qaProvCountBeforeDelete,
+    anthropicBridge: anthropicBridgeInfo,
+    aliasMenu: aliasMenuInfo,
+    agentsTab: agentsTabInfo,
+    agentsRevealed,
+    cleanup: cleanupProviders,
   };
   report.desktop.integrations = {
     installed: integrationsInstalled,
@@ -862,30 +1144,69 @@ try {
   await mobile.waitForSelector(".home .hero-logo", { timeout: 5000 });
   report.mobile.drawerClosed = true;
 
-  // Providers on mobile: page, multi-key pool layout, Add Provider modal.
+  // Providers on mobile: page, search/models sections, expanded pool, modal, and all tabs.
   await mobile.locator('.mobile-only[aria-label="Open navigation"]').click();
   await mobile.waitForSelector(".mobile-nav-sheet", { timeout: 5000 });
   await mobile.locator('.mobile-nav-sheet .rail-btn[aria-label="Providers"]').click();
   await mobile.waitForSelector(".providers-view .prov-card", { timeout: 10000 });
-  await mobile.waitForFunction(() => document.querySelectorAll(".providers-view .kpi-card").length === 4, null, { timeout: 6000 });
+  await mobile.waitForSelector(".providers-view .prov-tabs", { timeout: 8000 });
   await mobile.waitForFunction(() => !document.querySelector(".mobile-nav-sheet"), null, { timeout: 5000 });
+  await mobile.waitForFunction(() => {
+    const imgs = [...document.querySelectorAll(".providers-view .prov-card img.brand-logo")];
+    return imgs.length >= 45 && imgs.every((img) => img.complete && img.naturalWidth > 0);
+  }, null, { timeout: 12000 }).catch(() => {});
   await mobile.waitForTimeout(500);
   const mobileProviders = await mobile.evaluate(() => {
-    const clipped = [...document.querySelectorAll(".providers-view .kpi-card, .providers-view .router-card, .providers-view .prov-card")].filter((el) => {
+    const tabsEl = document.querySelector(".providers-view .prov-tabs");
+    const clipped = [...document.querySelectorAll(".providers-view .prov-card, .providers-view .prov-banner, .providers-view .prov-filterbar, .providers-view .prov-section-head")].filter((el) => {
       const r = el.getBoundingClientRect();
       return r.width > 0 && (r.right > window.innerWidth + 1 || r.left < -1);
     }).length;
     return {
       cards: document.querySelectorAll(".prov-card").length,
-      kpis: document.querySelectorAll(".providers-view .kpi-card").length,
+      searchCards: document.querySelectorAll('.providers-view [data-provider-section="search"] .prov-card').length,
+      modelsCards: document.querySelectorAll('.providers-view [data-provider-section="models"] .prov-card').length,
+      tabs: document.querySelectorAll(".providers-view .prov-tab").length,
+      activeTab: document.querySelector(".providers-view .prov-tab.active")?.getAttribute("data-tab"),
+      tabsScrollable: tabsEl ? getComputedStyle(tabsEl).overflowX : "",
       nativeSelects: document.querySelectorAll(".providers-view select").length,
+      brandLogos: document.querySelectorAll(".providers-view .prov-card img.brand-logo").length,
+      brandLogosBroken: [...document.querySelectorAll(".providers-view .prov-card img.brand-logo")]
+        .filter((img) => !img.complete || img.naturalWidth <= 0).length,
       clipped,
       overflowX: document.documentElement.scrollWidth - window.innerWidth,
     };
   });
   await shot(mobile, SHOTS.mobileProviders);
 
-  await mobile.locator(".add-provider-btn").click();
+  // Expand a multi-account pool on mobile.
+  const mobilePoolCard = mobile.locator('.prov-card[data-provider-slug="freellmapi"]');
+  await mobilePoolCard.scrollIntoViewIfNeeded();
+  const mobilePoolToggle = mobilePoolCard.locator(".prov-pool-toggle");
+  if ((await mobilePoolToggle.getAttribute("aria-expanded")) !== "true") await mobilePoolToggle.click();
+  await mobilePoolCard.locator(".prov-pool").waitFor({ timeout: 5000 });
+  await mobilePoolCard.locator(".prov-key-row").first().waitFor({ timeout: 8000 });
+  await mobile.waitForTimeout(400);
+  const mobileProvidersPool = await mobile.evaluate(() => {
+    const pool = document.querySelector('.prov-card[data-provider-slug="freellmapi"] .prov-pool');
+    const clipped = [...document.querySelectorAll('.prov-card[data-provider-slug="freellmapi"] .prov-pool, .prov-key-row')].filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && (r.right > window.innerWidth + 1 || r.left < -1);
+    }).length;
+    return {
+      poolVisible: Boolean(pool),
+      rotationSelect: Boolean(pool?.querySelector(".prov-rotation .glass-select")),
+      accountRows: pool?.querySelectorAll(".prov-key-row").length ?? 0,
+      clipped,
+      overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  await shot(mobile, SHOTS.mobileProvidersPool);
+  await mobile.evaluate(() => document.querySelector(".canvas-body")?.scrollTo({ top: 0 }));
+  await mobile.waitForTimeout(250);
+
+  // Add key modal on mobile: all three tabs.
+  await mobile.locator(".add-key-btn").click();
   await mobile.waitForSelector(".glass-modal", { timeout: 5000 });
   await mobile.waitForTimeout(400);
   const mobileProviderModal = await mobile.evaluate(() => {
@@ -893,14 +1214,77 @@ try {
     const rect = modal.getBoundingClientRect();
     return {
       open: Boolean(modal),
+      title: modal.querySelector(".glass-modal-head h2")?.textContent?.trim(),
       left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom),
       inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
-      presets: modal.querySelectorAll(".preset-chip").length,
+      tabs: modal.querySelectorAll(".prov-modal-tab").length,
+      pickerItems: modal.querySelectorAll(".prov-picker-item").length,
       nativeSelects: modal.querySelectorAll("select").length,
       overflowX: document.documentElement.scrollWidth - window.innerWidth,
     };
   });
   await shot(mobile, SHOTS.mobileProvidersModal);
+  await mobile.locator('.prov-modal-tab[data-add-tab="import"]').click();
+  await mobile.waitForSelector(".prov-import-drop", { timeout: 5000 });
+  await mobile.waitForTimeout(300);
+  await shot(mobile, SHOTS.mobileProvidersModalImport);
+  await mobile.locator('.prov-modal-tab[data-add-tab="custom"]').click();
+  await mobile.waitForSelector('.glass-modal input[aria-label="Endpoint name"]', { timeout: 5000 });
+  await mobile.waitForTimeout(300);
+  await shot(mobile, SHOTS.mobileProvidersModalCustom);
+  await mobile.locator('.glass-modal .icon-btn[aria-label^="Close "]').first().click();
+  await mobile.waitForFunction(() => !document.querySelector(".glass-modal"), null, { timeout: 5000 });
+
+  // Mobile Agents tab: unified bar, 23 logos, Claude Code mapping modal.
+  await mobile.locator('.prov-tab[data-tab="agents"]').click();
+  await mobile.waitForSelector(".agent-card", { timeout: 10000 });
+  await mobile.waitForFunction(() => document.querySelectorAll(".agent-card").length === 23, null, { timeout: 10000 });
+  await mobile.waitForFunction(() => {
+    const imgs = [...document.querySelectorAll(".agents-panel .agent-card img.brand-logo")];
+    return imgs.length === 23 && imgs.every((img) => img.complete && img.naturalWidth > 0);
+  }, null, { timeout: 12000 }).catch(() => {});
+  await mobile.waitForTimeout(450);
+  const mobileProvidersAgents = await mobile.evaluate(() => {
+    const keyValue = document.querySelector(".agent-key-value")?.textContent?.trim() ?? "";
+    return {
+      activeTab: document.querySelector(".prov-tab.active")?.getAttribute("data-tab"),
+      cards: document.querySelectorAll(".agent-card").length,
+      uniqueNames: new Set([...document.querySelectorAll(".agent-card .agent-title strong")].map((el) => el.textContent?.trim())).size,
+      brandLogos: document.querySelectorAll(".agent-card img.brand-logo").length,
+      brandLogosBroken: [...document.querySelectorAll(".agent-card img.brand-logo")]
+        .filter((img) => !img.complete || img.naturalWidth <= 0).length,
+      unifiedBar: Boolean(document.querySelector(".agent-unified-bar")),
+      barMasked: keyValue,
+      claudeMappingBtn: Boolean(document.querySelector('.agent-card[data-agent-slug="claude-code"] .claude-mapping-btn')),
+      nativeSelects: document.querySelectorAll(".providers-view select").length,
+      clipped: [...document.querySelectorAll(".providers-view .agent-card, .providers-view .agent-unified-bar, .providers-view .agent-quickstart-box")].filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && (r.right > window.innerWidth + 1 || r.left < -1);
+      }).length,
+      overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  await shot(mobile, SHOTS.mobileProvidersAgents);
+
+  await mobile.locator('.agent-card[data-agent-slug="claude-code"] .claude-mapping-btn').click();
+  await mobile.waitForSelector(".glass-modal .anthropic-card", { timeout: 8000 });
+  await mobile.waitForTimeout(400);
+  const mobileClaudeMapping = await mobile.evaluate(() => {
+    const modal = document.querySelector(".glass-modal");
+    const rect = modal.getBoundingClientRect();
+    return {
+      aliasRows: modal.querySelectorAll(".anthropic-alias-row").length,
+      aliasSelects: modal.querySelectorAll(".anthropic-alias-row .glass-select").length,
+      inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
+      clipped: [...modal.querySelectorAll(".anthropic-alias-row, .anthropic-card")].filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && (r.right > window.innerWidth + 1 || r.left < -1);
+      }).length,
+      nativeSelects: modal.querySelectorAll("select").length,
+      overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  await shot(mobile, SHOTS.mobileProvidersClaudeMapping);
   await mobile.locator('.glass-modal .icon-btn[aria-label^="Close "]').first().click();
   await mobile.waitForFunction(() => !document.querySelector(".glass-modal"), null, { timeout: 5000 });
 
@@ -962,7 +1346,10 @@ try {
   });
   await shot(mobile, SHOTS.mobileIntegrationsHub);
   report.mobile.providers = mobileProviders;
+  report.mobile.providersPool = mobileProvidersPool;
   report.mobile.providerModal = mobileProviderModal;
+  report.mobile.providersAgents = mobileProvidersAgents;
+  report.mobile.claudeMapping = mobileClaudeMapping;
   report.mobile.integrationsInstalled = mobileIntegrationsInstalled;
   report.mobile.integrationsSkills = mobileIntegrationsSkills;
   report.mobile.integrationsHub = mobileIntegrationsHub;
@@ -1058,30 +1445,84 @@ try {
     && glassSelectInfo.restored?.includes("Direct Chat");
   const scenesOk = sceneInfo.buttons === 6 && sceneInfo.storedOrbital === "orbital";
   const providersOk = providersBase.railActive === true
-    && providersBase.kpis.length === 4
-    && providersBase.kpis.every((kpi) => Boolean(kpi.value))
-    && providersBase.cards >= 1
+    && /\d+ of \d+ providers configured · \d+ keys?/.test(providersBase.stats)
+    && providersBase.tabs.length === 2
+    && providersBase.tabs.map((item) => item.key).join(",") === "providers,agents"
+    && providersBase.activeTab === "providers"
     && providersBase.nativeSelects === 0
-    && providersBase.rotationSelects >= 1
-    && providersBase.routerSelect === true
+    && providersBase.cards >= 40
+    && providersBase.searchSection === true && providersBase.modelsSection === true
+    && providersBase.searchCards === 10 && providersBase.modelsCards >= 30
+    && /never for chat/.test(providersBase.searchSubtitle)
+    && providersBase.banner === true && /No-key providers available/.test(providersBase.bannerText)
+    && providersBase.headerActions.checkAll === true
+    && providersBase.headerActions.exportBtn === true
+    && providersBase.headerActions.addKey === true
+    && providersBase.brandLogos >= 45 && providersBase.brandLogosBroken === 0
+    && providersBase.freeLlmapiBranding === false
     && providersBase.scrollbarWidth === "thin"
     && providersBase.overflowX <= 0
-    && poolInfo.mask === "qa-s...1234"
+    && addKeyModalBase.title === "Add key"
+    && addKeyModalBase.tabs.length === 3
+    && addKeyModalBase.tabs.map((item) => item.key).join(",") === "key,import,custom"
+    && addKeyModalBase.activeTab === "key"
+    && addKeyModalBase.pickerItems >= 1
+    && addKeyModalBase.brandLogos >= 1 && addKeyModalBase.brandLogosBroken === 0
+    && addKeyModalBase.hideAddedChecked === true
+    && addKeyModalBase.pasteSeveral === true
+    && addKeyModalBase.nativeSelects === 0
+    && addKeyModalBase.inViewport === true
+    && addKeyModalBase.portalToBody === true
+    && importTabInfo.activeTab === "import"
+    && importTabInfo.previewRows === 1
+    && /Cerebras/.test(importTabInfo.previewText)
+    && /qa-i\.\.\.9876/.test(importTabInfo.previewText)
+    && importTabInfo.rawSecretInDom === false
+    && importTabInfo.previewBrandLogo === true
+    && importTabInfo.nativeSelects === 0
+    && customTabInfo.activeTab === "custom"
+    && customTabInfo.fields >= 4
+    && customTabInfo.glassSelects >= 1
+    && customTabInfo.protocolLabel?.includes("OpenAI-compatible")
+    && customTabInfo.nativeSelects === 0
+    && (addKeyRes.status() === 200 || addKeyRes.status() === 201)
+    && poolInfo.mask === "qa-g...1234"
     && poolInfo.rawSecretInDom === false
     && poolInfo.rawSecretInApi === false
+    && poolInfo.rawSecretInExport === false
+    && poolInfo.inlineKeyStats >= 3
     && rotationMenu.portalToBody === true
-    && rotationMenu.options.length === 3
+    && rotationMenu.options.length === 4
+    && rotationMenu.zIndex >= 250
     && rotationMenu.inViewport === true
-    && Boolean(rotationRoundRobin?.includes("Round robin"))
+    && Boolean(rotationRoundRobin?.includes("Round-Robin"))
     && Boolean(rotationRestored?.includes("Priority"))
-    && providerModalInfo.title === "Add Provider"
-    && providerModalInfo.presets === 9
-    && providerModalInfo.nativeSelects === 0
-    && providerModalInfo.glassSelects >= 2
-    && providerModalInfo.inViewport === true
-    && providerModalInfo.portalToBody === true
-    && providerCreated === true
-    && qaProvCountBeforeDelete === 1;
+    && anthropicBridgeInfo.aliasRows === 3 && anthropicBridgeInfo.aliasSelects === 3
+    && anthropicBridgeInfo.baseUrl.endsWith("/anthropic")
+    && anthropicBridgeInfo.snippets >= 2
+    && anthropicBridgeInfo.nativeSelects === 0
+    && anthropicBridgeInfo.inViewport === true
+    && aliasMenuInfo.portalToBody === true && aliasMenuInfo.options >= 2 && aliasMenuInfo.zIndex >= 250 && aliasMenuInfo.inViewport === true
+    && agentsTabInfo.activeTab === "agents"
+    && agentsTabInfo.cards === 23 && agentsTabInfo.uniqueNames === 23
+    && agentsTabInfo.names[0] === "Claude Code" && agentsTabInfo.names[22] === "Generic OpenAI client"
+    && agentsTabInfo.quickStart === true && agentsTabInfo.revealToggle === true
+    && agentsTabInfo.quickStartLine.startsWith("export OPENAI_BASE_URL=")
+    && agentsTabInfo.unifiedBar === true
+    && /^https?:\/\//.test(agentsTabInfo.barBaseUrl)
+    && agentsTabInfo.barMasked.startsWith("orx_") && agentsTabInfo.barMasked.includes("...")
+    && agentsTabInfo.barShow && agentsTabInfo.barCopy && agentsTabInfo.barRegenerate
+    && agentsTabInfo.brandLogos === 23 && agentsTabInfo.brandLogosBroken === 0
+    && agentsTabInfo.claudeMappingBtn === true
+    && agentsTabInfo.docsLinks === 23 && agentsTabInfo.setupBlocks >= 46
+    && agentsTabInfo.maskedKeyShown === true
+    && agentsTabInfo.nativeSelects === 0
+    && agentsTabInfo.freeLlmapiBranding === false
+    && agentsTabInfo.overflowX <= 0
+    && agentsRevealed.allRevealed === true && agentsRevealed.barRevealed === true
+    && cleanupProviders.deleted === true
+    && cleanupProviders.groqKeyCountAfter === 0
+    && cleanupProviders.groqConfiguredAfter === false;
   const integrationsOk = integrationsInstalled.railActive === true
     && integrationsInstalled.tabs.length === 3
     && integrationsInstalled.tabs[0]?.key === "installed"
@@ -1143,14 +1584,39 @@ try {
     && Boolean(catalogModalInfo.title?.includes("GitHub"))
     && catalogModalInfo.fields >= 1
     && catalogModalInfo.inViewport === true;
-  const mobileViewsOk = mobileProviders.kpis === 4
+  const mobileViewsOk = mobileProviders.cards >= 40
+    && mobileProviders.searchCards === 10 && mobileProviders.modelsCards >= 30
+    && mobileProviders.tabs === 2 && mobileProviders.activeTab === "providers"
+    && mobileProviders.tabsScrollable === "auto"
     && mobileProviders.nativeSelects === 0
+    && mobileProviders.brandLogos >= 45 && mobileProviders.brandLogosBroken === 0
     && mobileProviders.clipped === 0
     && mobileProviders.overflowX <= 0
+    && mobileProvidersPool.poolVisible === true
+    && mobileProvidersPool.rotationSelect === true
+    && mobileProvidersPool.accountRows >= 1
+    && mobileProvidersPool.clipped === 0
+    && mobileProvidersPool.overflowX <= 0
     && mobileProviderModal.open === true
+    && mobileProviderModal.title === "Add key"
+    && mobileProviderModal.tabs === 3
+    && mobileProviderModal.pickerItems >= 1
     && mobileProviderModal.inViewport === true
     && mobileProviderModal.nativeSelects === 0
     && mobileProviderModal.overflowX <= 0
+    && mobileProvidersAgents.activeTab === "agents"
+    && mobileProvidersAgents.cards === 23 && mobileProvidersAgents.uniqueNames === 23
+    && mobileProvidersAgents.brandLogos === 23 && mobileProvidersAgents.brandLogosBroken === 0
+    && mobileProvidersAgents.unifiedBar === true
+    && mobileProvidersAgents.barMasked.startsWith("orx_") && mobileProvidersAgents.barMasked.includes("...")
+    && mobileProvidersAgents.claudeMappingBtn === true
+    && mobileProvidersAgents.nativeSelects === 0
+    && mobileProvidersAgents.clipped === 0 && mobileProvidersAgents.overflowX <= 0
+    && mobileClaudeMapping.aliasRows === 3 && mobileClaudeMapping.aliasSelects === 3
+    && mobileClaudeMapping.inViewport === true
+    && mobileClaudeMapping.clipped === 0
+    && mobileClaudeMapping.nativeSelects === 0
+    && mobileClaudeMapping.overflowX <= 0
     && mobileIntegrationsInstalled.tabs === 3
     && mobileIntegrationsInstalled.activeTab === "installed"
     && mobileIntegrationsInstalled.clipped === 0
@@ -1178,6 +1644,7 @@ try {
     && glassSelectOk
     && desktopBoardroomOk
     && providersOk
+    && jitterOk
     && integrationsOk
     && mobileOk
     && mobileViewsOk
@@ -1190,6 +1657,7 @@ try {
     glassSelectOk,
     desktopBoardroomOk,
     providersOk,
+    jitterOk,
     integrationsOk,
     mobileOk,
     mobileViewsOk,

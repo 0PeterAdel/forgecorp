@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
@@ -203,7 +203,7 @@ CREATE TABLE IF NOT EXISTS provider_channels (
     priority INTEGER NOT NULL DEFAULT 100,
     weight INTEGER NOT NULL DEFAULT 1,
     rotation_strategy TEXT NOT NULL DEFAULT 'priority'
-        CHECK (rotation_strategy IN ('round_robin', 'priority', 'random')),
+        CHECK (rotation_strategy IN ('round_robin', 'priority', 'random', 'weighted', 'least_latency')),
     model_mapping_json TEXT NOT NULL DEFAULT '{}',
     cooldown_seconds INTEGER NOT NULL DEFAULT 60,
     created_at TEXT NOT NULL,
@@ -226,7 +226,19 @@ CREATE TABLE IF NOT EXISTS provider_keys (
     requests_err INTEGER NOT NULL DEFAULT 0,
     last_used_at TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    provider_slug TEXT NOT NULL DEFAULT '',
+    custom_base_url TEXT NOT NULL DEFAULT '',
+    protocol TEXT NOT NULL DEFAULT '',
+    custom_models_json TEXT NOT NULL DEFAULT '[]',
+    priority INTEGER NOT NULL DEFAULT 100,
+    weight INTEGER NOT NULL DEFAULT 1,
+    rotation_strategy TEXT NOT NULL DEFAULT 'priority',
+    status TEXT NOT NULL DEFAULT 'untested',
+    last_checked_at TEXT,
+    quota_remaining_requests INTEGER,
+    quota_remaining_tokens INTEGER,
+    quota_reset_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_provider_keys_channel ON provider_keys(channel_id, enabled);
 
@@ -269,6 +281,25 @@ CREATE TABLE IF NOT EXISTS app_connectors (
     enabled INTEGER NOT NULL DEFAULT 1,
     config_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- Schema v4: ORX unified gateway key and coding-agent connections.
+CREATE TABLE IF NOT EXISTS orx_unified_keys (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    encrypted_key TEXT NOT NULL DEFAULT '',
+    masked_key TEXT NOT NULL DEFAULT '',
+    require_auth_localhost INTEGER NOT NULL DEFAULT 0,
+    anthropic_model_aliases_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_connections (
+    agent_slug TEXT PRIMARY KEY,
+    last_seen_at TEXT,
+    request_count INTEGER NOT NULL DEFAULT 0,
+    last_model TEXT,
     updated_at TEXT NOT NULL
 );
 """
@@ -431,8 +462,87 @@ class Database:
             self._migrate_feature_tables(conn)
             conn.executescript(_SCHEMA)
             self._migrate_task_statuses(conn)
+            self._migrate_v4_feature_columns(conn)
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
+    def _migrate_v4_feature_columns(self, conn: sqlite3.Connection) -> None:
+        """Upgrade v3 provider tables in place to schema v4 without data loss."""
+        channel_sql_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='provider_channels'"
+        ).fetchone()
+        channel_sql = (channel_sql_row["sql"] if channel_sql_row else "") or ""
+        if channel_sql_row is not None and "'weighted'" not in channel_sql:
+            conn.execute("PRAGMA foreign_keys=OFF")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    """CREATE TABLE provider_channels_v4 (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        name TEXT NOT NULL,
+                        provider_type TEXT NOT NULL DEFAULT 'custom',
+                        base_url TEXT NOT NULL DEFAULT '',
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        priority INTEGER NOT NULL DEFAULT 100,
+                        weight INTEGER NOT NULL DEFAULT 1,
+                        rotation_strategy TEXT NOT NULL DEFAULT 'priority'
+                            CHECK (rotation_strategy IN ('round_robin', 'priority', 'random', 'weighted', 'least_latency')),
+                        model_mapping_json TEXT NOT NULL DEFAULT '{}',
+                        cooldown_seconds INTEGER NOT NULL DEFAULT 60,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )"""
+                )
+                columns = (
+                    "id, name, provider_type, base_url, enabled, priority, weight, "
+                    "rotation_strategy, model_mapping_json, cooldown_seconds, created_at, updated_at"
+                )
+                conn.execute(
+                    f"INSERT INTO provider_channels_v4 ({columns}) SELECT {columns} FROM provider_channels"
+                )
+                conn.execute("DROP TABLE provider_channels")
+                conn.execute("ALTER TABLE provider_channels_v4 RENAME TO provider_channels")
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            finally:
+                conn.execute("PRAGMA foreign_keys=ON")
+        key_columns = {item["name"] for item in conn.execute("PRAGMA table_info(provider_keys)")}
+        additions = {
+            "provider_slug": "TEXT NOT NULL DEFAULT ''",
+            "custom_base_url": "TEXT NOT NULL DEFAULT ''",
+            "protocol": "TEXT NOT NULL DEFAULT ''",
+            "custom_models_json": "TEXT NOT NULL DEFAULT '[]'",
+            "priority": "INTEGER NOT NULL DEFAULT 100",
+            "weight": "INTEGER NOT NULL DEFAULT 1",
+            "rotation_strategy": "TEXT NOT NULL DEFAULT 'priority'",
+            "status": "TEXT NOT NULL DEFAULT 'untested'",
+            "last_checked_at": "TEXT",
+            "quota_remaining_requests": "INTEGER",
+            "quota_remaining_tokens": "INTEGER",
+            "quota_reset_at": "TEXT",
+        }
+        for column, ddl in additions.items():
+            if column in key_columns:
+                continue
+            conn.execute(f"ALTER TABLE provider_keys ADD COLUMN {column} {ddl}")
+        conn.execute(
+            """UPDATE provider_keys SET provider_slug = (
+                   SELECT provider_type FROM provider_channels c WHERE c.id = provider_keys.channel_id
+               ) WHERE provider_slug = ''"""
+        )
+        conn.execute(
+            """UPDATE provider_keys SET status = CASE
+                   WHEN enabled = 0 THEN 'disabled'
+                   WHEN health_status = 'ok' THEN 'healthy'
+                   WHEN health_status = 'rate_limited' THEN 'cooling'
+                   WHEN health_status = 'error' THEN 'error'
+                   ELSE 'untested' END
+               WHERE status = 'untested' AND health_status != 'unknown'"""
+        )
+        conn.execute(
+            "UPDATE provider_channels SET name = 'Local Model Pool' WHERE provider_type = 'freellmapi' AND name = 'FreeLLMAPI Gateway'"
+        )
     def _migrate_feature_tables(self, conn: sqlite3.Connection) -> None:
         """Rebuild v3 feature tables when an incompatible pre-release shape exists.
 
@@ -1275,6 +1385,12 @@ class Database:
     def _key_row(row: sqlite3.Row) -> dict[str, Any]:
         item = dict(row)
         item["enabled"] = bool(item.get("enabled"))
+        try:
+            item["custom_models"] = json.loads(item.get("custom_models_json") or "[]")
+        except (TypeError, ValueError):
+            item["custom_models"] = []
+        if not item.get("provider_slug"):
+            item["provider_slug"] = ""
         return item
 
     def list_provider_keys(self, channel_id: int | None = None) -> list[dict[str, Any]]:
@@ -1292,18 +1408,45 @@ class Database:
             row = conn.execute("SELECT * FROM provider_keys WHERE id = ?", (key_id,)).fetchone()
         return self._key_row(row) if row else None
 
-    def create_provider_key(self, channel_id: int, label: str, secret_ref: str, *, enabled: bool = True) -> dict[str, Any] | None:
+    def create_provider_key(
+        self,
+        channel_id: int,
+        label: str,
+        secret_ref: str,
+        *,
+        enabled: bool = True,
+        provider_slug: str = "",
+        custom_base_url: str = "",
+        protocol: str = "",
+        custom_models: Sequence[str] | None = None,
+        priority: int = 100,
+        weight: int = 1,
+        rotation_strategy: str = "priority",
+        status: str | None = None,
+    ) -> dict[str, Any] | None:
         with self.connect() as conn:
-            channel = conn.execute("SELECT id FROM provider_channels WHERE id = ?", (channel_id,)).fetchone()
+            channel = conn.execute(
+                "SELECT id, provider_type FROM provider_channels WHERE id = ?", (channel_id,)
+            ).fetchone()
             if channel is None:
                 return None
+            if not provider_slug:
+                provider_slug = str(channel["provider_type"])
         now = iso(utcnow())
+        initial_status = status or ("untested" if enabled else "disabled")
         with self.transaction() as conn:
             cursor = conn.execute(
                 """INSERT INTO provider_keys
-                   (channel_id, label, secret_ref, enabled, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (channel_id, label, secret_ref, int(bool(enabled)), now, now),
+                   (channel_id, label, secret_ref, enabled, created_at, updated_at,
+                    provider_slug, custom_base_url, protocol, custom_models_json,
+                    priority, weight, rotation_strategy, status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    channel_id, label, secret_ref, int(bool(enabled)), now, now,
+                    provider_slug, custom_base_url, protocol,
+                    json.dumps(list(custom_models or []), ensure_ascii=False),
+                    priority, max(1, weight), rotation_strategy, initial_status,
+                ),
             )
             key_id = int(cursor.lastrowid)
         return self.get_provider_key(key_id)
@@ -1311,7 +1454,10 @@ class Database:
     def update_provider_key(self, key_id: int, **fields: Any) -> dict[str, Any] | None:
         allowed = {
             "label", "secret_ref", "enabled", "health_status", "last_latency_ms",
-            "last_error", "cooldown_until", "last_used_at",
+            "last_error", "cooldown_until", "last_used_at", "provider_slug",
+            "custom_base_url", "protocol", "custom_models_json", "priority",
+            "weight", "rotation_strategy", "status", "last_checked_at",
+            "quota_remaining_requests", "quota_remaining_tokens", "quota_reset_at",
         }
         updates: dict[str, Any] = {}
         for key, value in fields.items():
@@ -1319,6 +1465,10 @@ class Database:
                 continue
             if key == "enabled" and value is not None:
                 value = int(bool(value))
+            elif key == "custom_models" and value is not None:
+                key, value = "custom_models_json", json.dumps(list(value), ensure_ascii=False)
+            elif key == "custom_models_json" and not isinstance(value, str):
+                value = json.dumps(list(value or []), ensure_ascii=False)
             updates[key] = value
         if not updates:
             return self.get_provider_key(key_id)
@@ -1343,41 +1493,59 @@ class Database:
         error: str | None = None,
         cooldown_until: datetime | None = None,
         rate_limited: bool = False,
+        quota: dict[str, Any] | None = None,
     ) -> None:
         now = utcnow()
+        quota = quota or {}
+        quota_sql = ""
+        quota_values: list[Any] = []
+        if "remaining_requests" in quota:
+            quota_sql += ", quota_remaining_requests = ?"
+            quota_values.append(quota.get("remaining_requests"))
+        if "remaining_tokens" in quota:
+            quota_sql += ", quota_remaining_tokens = ?"
+            quota_values.append(quota.get("remaining_tokens"))
+        if "reset_at" in quota:
+            quota_sql += ", quota_reset_at = ?"
+            quota_values.append(quota.get("reset_at"))
         with self.transaction() as conn:
             if ok:
                 conn.execute(
                     """UPDATE provider_keys
-                       SET health_status = 'ok', last_latency_ms = ?, last_error = NULL,
+                       SET health_status = 'ok', status = 'healthy', last_latency_ms = ?, last_error = NULL,
                            cooldown_until = NULL, requests_ok = requests_ok + 1,
-                           last_used_at = ?, updated_at = ?
-                       WHERE id = ?""",
-                    (latency_ms, iso(now), iso(now), key_id),
+                           last_used_at = ?, last_checked_at = ?, updated_at = ?"""
+                    + quota_sql
+                    + " WHERE id = ?",
+                    (latency_ms, iso(now), iso(now), iso(now), *quota_values, key_id),
                 )
             elif rate_limited:
                 conn.execute(
                     """UPDATE provider_keys
-                       SET health_status = 'rate_limited', last_latency_ms = ?, last_error = ?,
+                       SET health_status = 'rate_limited', status = 'cooling', last_latency_ms = ?, last_error = ?,
                            cooldown_until = ?, requests_429 = requests_429 + 1,
-                           last_used_at = ?, updated_at = ?
-                       WHERE id = ?""",
+                           last_used_at = ?, last_checked_at = ?, updated_at = ?"""
+                    + quota_sql
+                    + " WHERE id = ?",
                     (
                         latency_ms,
                         error or f"http_{status_code}",
                         iso(cooldown_until) if cooldown_until else None,
                         iso(now),
                         iso(now),
+                        iso(now),
+                        *quota_values,
                         key_id,
                     ),
                 )
             else:
                 conn.execute(
                     """UPDATE provider_keys
-                       SET health_status = 'error', last_latency_ms = ?, last_error = ?,
-                           requests_err = requests_err + 1, last_used_at = ?, updated_at = ?
-                       WHERE id = ?""",
-                    (latency_ms, (error or f"http_{status_code}")[:300], iso(now), iso(now), key_id),
+                       SET health_status = 'error', status = 'error', last_latency_ms = ?, last_error = ?,
+                           requests_err = requests_err + 1, last_used_at = ?, last_checked_at = ?, updated_at = ?"""
+                    + quota_sql
+                    + " WHERE id = ?",
+                    (latency_ms, (error or f"http_{status_code}")[:300], iso(now), iso(now), iso(now), *quota_values, key_id),
                 )
 
     def delete_provider_key(self, key_id: int) -> bool:
@@ -1549,3 +1717,95 @@ class Database:
         with self.transaction() as conn:
             cursor = conn.execute("DELETE FROM app_connectors WHERE connector_id = ?", (connector_id,))
             return cursor.rowcount == 1
+
+    # ------------------------------------------------- ORX unified gateway key
+    def get_unified_key_row(self) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM orx_unified_keys WHERE id = 1").fetchone()
+        if row is None:
+            return None
+        item = dict(row)
+        item["require_auth_localhost"] = bool(item.get("require_auth_localhost"))
+        try:
+            item["anthropic_aliases"] = json.loads(item.get("anthropic_model_aliases_json") or "{}")
+        except (TypeError, ValueError):
+            item["anthropic_aliases"] = {}
+        return item
+
+    def save_unified_key_row(
+        self,
+        *,
+        encrypted_key: str,
+        masked_key: str,
+        require_auth_localhost: bool = False,
+        anthropic_aliases: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        now = iso(utcnow())
+        existing = self.get_unified_key_row()
+        aliases = anthropic_aliases if anthropic_aliases is not None else (existing or {}).get("anthropic_aliases") or {}
+        created = (existing or {}).get("created_at") or now
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO orx_unified_keys
+                   (id, encrypted_key, masked_key, require_auth_localhost,
+                    anthropic_model_aliases_json, created_at, updated_at)
+                   VALUES (1, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET
+                       encrypted_key = excluded.encrypted_key,
+                       masked_key = excluded.masked_key,
+                       require_auth_localhost = excluded.require_auth_localhost,
+                       anthropic_model_aliases_json = excluded.anthropic_model_aliases_json,
+                       updated_at = excluded.updated_at""",
+                (
+                    encrypted_key,
+                    masked_key,
+                    int(bool(require_auth_localhost)),
+                    json.dumps(aliases, ensure_ascii=False),
+                    created,
+                    now,
+                ),
+            )
+        return self.get_unified_key_row()  # type: ignore[return-value]
+
+    def patch_unified_key_row(
+        self,
+        *,
+        require_auth_localhost: bool | None = None,
+        anthropic_aliases: dict[str, str] | None = None,
+    ) -> dict[str, Any] | None:
+        existing = self.get_unified_key_row()
+        if existing is None:
+            return None
+        updates: dict[str, Any] = {"updated_at": iso(utcnow())}
+        if require_auth_localhost is not None:
+            updates["require_auth_localhost"] = int(bool(require_auth_localhost))
+        if anthropic_aliases is not None:
+            updates["anthropic_model_aliases_json"] = json.dumps(anthropic_aliases, ensure_ascii=False)
+        columns = ", ".join(f"{key} = ?" for key in updates)
+        with self.transaction() as conn:
+            conn.execute(
+                f"UPDATE orx_unified_keys SET {columns} WHERE id = 1",
+                (*updates.values(),),
+            )
+        return self.get_unified_key_row()
+
+    # --------------------------------------------------- agent connections
+    def record_agent_connection(self, agent_slug: str, model: str | None = None) -> None:
+        slug = (agent_slug or "generic-openai").strip()[:60] or "generic-openai"
+        now = iso(utcnow())
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO agent_connections (agent_slug, last_seen_at, request_count, last_model, updated_at)
+                   VALUES (?, ?, 1, ?, ?)
+                   ON CONFLICT(agent_slug) DO UPDATE SET
+                       last_seen_at = excluded.last_seen_at,
+                       request_count = agent_connections.request_count + 1,
+                       last_model = COALESCE(excluded.last_model, agent_connections.last_model),
+                       updated_at = excluded.updated_at""",
+                (slug, now, model, now),
+            )
+
+    def list_agent_connections(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM agent_connections ORDER BY last_seen_at DESC").fetchall()
+        return [dict(row) for row in rows]

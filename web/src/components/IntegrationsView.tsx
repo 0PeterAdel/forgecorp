@@ -479,7 +479,7 @@ export function IntegrationsView() {
                 <motion.span
                   className="int-tab-pill"
                   layoutId="integrations-tab-pill"
-                  transition={{ type: "spring", stiffness: 430, damping: 34 }}
+                  transition={{ type: "tween", duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
                 />
               )}
               <span className="int-tab-inner">

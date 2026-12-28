@@ -323,6 +323,186 @@ export interface ProviderPreset {
   key_hint: string;
 }
 
+export interface ProviderAccountInfo {
+  id: number;
+  channel_id: number;
+  provider_slug: string;
+  label: string;
+  masked: string;
+  enabled: boolean;
+  priority: number;
+  weight: number;
+  rotation_strategy: string;
+  protocol: string;
+  custom_base_url: string;
+  custom_models: string[];
+  status: "healthy" | "cooling" | "error" | "disabled" | "untested" | string;
+  health_status: string;
+  last_latency_ms: number | null;
+  latency_ms: number | null;
+  last_error: string | null;
+  cooldown_until: string | null;
+  cooldown_active: boolean;
+  requests_ok: number;
+  ok_count: number;
+  requests_429: number;
+  rate_limit_429_count: number;
+  requests_err: number;
+  error_count: number;
+  last_used_at: string | null;
+  last_checked_at: string | null;
+  quota_remaining_requests: number | null;
+  quota_remaining_tokens: number | null;
+  quota_reset_at: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ProviderCatalogEntry {
+  slug: string;
+  channel_slug?: string;
+  provider_type?: string;
+  name: string;
+  category: "models" | "search" | string;
+  protocol: string;
+  default_base_url: string;
+  auth_mode: "api_key" | "no_key" | "paid_only" | string;
+  badges: string[];
+  key_hint: string;
+  docs_url: string;
+  is_custom?: boolean;
+  channel_id?: number | null;
+  configured: boolean;
+  enabled: boolean;
+  base_url: string;
+  rotation_strategy: string;
+  priority: number;
+  weight: number;
+  accounts: ProviderAccountInfo[];
+  key_count: number;
+  healthy_count: number;
+  cooling_count: number;
+  error_count: number;
+  status: string;
+  has_env_key?: boolean;
+}
+
+export interface ProvidersOverview {
+  providers: ProviderCatalogEntry[];
+  models: ProviderCatalogEntry[];
+  search: ProviderCatalogEntry[];
+  summary: {
+    configured_count: number;
+    total_catalog_count: number;
+    total_keys: number;
+    unenabled_no_key_count: number;
+    healthy_keys: number;
+    cooling_keys: number;
+    error_keys: number;
+  };
+  rotation_strategies: string[];
+  secret_storage: { mode: string; algorithm: string; keyfile: string; keyfile_present: boolean; plaintext_fallback: boolean };
+  timestamp: string;
+}
+
+export interface QuotaSignalInfo {
+  key_id: number;
+  channel_id: number;
+  provider_slug: string;
+  provider_name: string;
+  label: string;
+  masked: string;
+  enabled: boolean;
+  status: string;
+  health_status: string;
+  last_latency_ms: number | null;
+  last_error: string | null;
+  last_checked_at: string | null;
+  cooldown_until: string | null;
+  cooldown_active: boolean;
+  cooldown_seconds_remaining: number;
+  requests_ok: number;
+  requests_429: number;
+  requests_err: number;
+  quota_remaining_requests: number | null;
+  quota_remaining_tokens: number | null;
+  quota_reset_at: string | null;
+}
+
+export interface QuotaSignalsResponse {
+  signals: QuotaSignalInfo[];
+  summary: {
+    total_keys: number;
+    active_cooldowns: number;
+    keys_with_429: number;
+    healthy_keys: number;
+    error_keys: number;
+  };
+  auto_disable_dead: boolean;
+  timestamp: string;
+}
+
+export interface UnifiedKeyInfo {
+  masked: string;
+  key_preview: string;
+  require_auth_localhost: boolean;
+  anthropic_aliases: Record<string, string>;
+  base_url: string;
+  openai_base_url: string;
+  anthropic_base_url: string;
+  models_url: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface AgentInfo {
+  slug: string;
+  name: string;
+  docs_url: string;
+  web_search_supported: boolean;
+  ui: string;
+  seen_recently: boolean;
+  last_seen_at: string | null;
+  request_count: number;
+  last_model: string | null;
+  base_url: string;
+  openai_base_url: string;
+  anthropic_base_url: string;
+  api_key: string;
+  setup_command: string;
+  manual_config: string;
+  manual_fields: Record<string, string>;
+}
+
+export interface AgentsResponse {
+  agents: AgentInfo[];
+  count: number;
+  default_model: string;
+  key_revealed: boolean;
+  base_url: string;
+  openai_base_url: string;
+  anthropic_base_url: string;
+  timestamp: string;
+}
+
+export interface ImportPreviewEntry {
+  provider_slug: string;
+  provider_name: string;
+  label: string;
+  env_key: string;
+  masked: string;
+}
+
+export interface ImportPreviewResponse {
+  dry_run: boolean;
+  format: string;
+  detected?: number;
+  entries: ImportPreviewEntry[];
+  skipped: Array<{ name: string; reason: string }>;
+  imported?: number;
+  duplicates?: number;
+}
+
 export interface ProvidersResponse {
   providers: ProviderChannelInfo[];
   keys: ProviderKeyInfo[];

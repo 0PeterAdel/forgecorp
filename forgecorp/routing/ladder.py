@@ -27,6 +27,7 @@ import yaml
 
 from forgecorp.core.db import Database, iso, parse_iso, utcnow
 from forgecorp.core.secrets import SecretBox
+from forgecorp.routing import provider_catalog
 from forgecorp.routing.schema_norm import normalize_tools, truncate_tool_output
 from forgecorp.routing.secret_proxy import SecretProxy, SecretVault
 
@@ -183,6 +184,61 @@ def _error_text(body: Any) -> str:
         return str(body).lower()
 
 
+def parse_quota_headers(headers: dict[str, str] | None, now: datetime | None = None) -> dict[str, Any]:
+    """Capture provider quota headers into normalized signals."""
+    if not headers:
+        return {}
+    quota: dict[str, Any] = {}
+
+    def _int_header(*names: str) -> int | None:
+        for name in names:
+            raw = header_value(headers, name)
+            if raw is None:
+                continue
+            try:
+                return int(float(str(raw).strip()))
+            except ValueError:
+                continue
+        return None
+
+    def _duration_seconds(raw: str | None) -> int | None:
+        if raw is None:
+            return None
+        text = str(raw).strip().lower()
+        try:
+            if text.endswith("ms"):
+                return max(0, int(float(text[:-2]) / 1000))
+            if text.endswith("s"):
+                return max(0, int(float(text[:-1])))
+            if text.endswith("m"):
+                return max(0, int(float(text[:-1]) * 60))
+            if text.endswith("h"):
+                return max(0, int(float(text[:-1]) * 3600))
+            return max(0, int(float(text)))
+        except ValueError:
+            return None
+
+    remaining_requests = _int_header(
+        "x-ratelimit-remaining-requests", "x-ratelimit-remaining", "ratelimit-remaining"
+    )
+    remaining_tokens = _int_header(
+        "x-ratelimit-remaining-tokens", "x-ratelimit-tokens-remaining"
+    )
+    if remaining_requests is not None:
+        quota["remaining_requests"] = remaining_requests
+    if remaining_tokens is not None:
+        quota["remaining_tokens"] = remaining_tokens
+    reset_seconds = _duration_seconds(
+        header_value(headers, "x-ratelimit-reset-requests")
+        or header_value(headers, "x-ratelimit-reset-tokens")
+        or header_value(headers, "x-ratelimit-reset")
+        or header_value(headers, "ratelimit-reset")
+    )
+    if reset_seconds is not None:
+        quota["reset_at"] = iso((now or utcnow()) + timedelta(seconds=reset_seconds))
+    return quota
+
+
 QUOTA_MARKERS = (
     "rate limit",
     "rate_limit",
@@ -267,6 +323,8 @@ class FreeLLMAPITransport:
     def channel_for(self, provider: str) -> dict[str, Any] | None:
         if self.db is None:
             return None
+        if provider_catalog.is_search_provider(provider):
+            return None
         try:
             return self.db.find_provider_channel(provider)
         except Exception:  # noqa: BLE001 - keep legacy transport working
@@ -322,7 +380,22 @@ class FreeLLMAPITransport:
             chosen = usable[index % len(usable)]
             self._rr_index[channel_id] = (index + 1) % max(1, len(usable))
             return chosen, keys, 0
-        return usable[0], keys, 0
+        if strategy == "weighted":
+            weights = [max(1, int(key.get("weight") or 1)) for key in usable]
+            return random.choices(usable, weights=weights, k=1)[0], keys, 0
+        if strategy == "least_latency":
+            chosen = min(
+                usable,
+                key=lambda key: (
+                    int(key.get("last_latency_ms")) if key.get("last_latency_ms") is not None else 10**9,
+                    int(key.get("priority") or 100),
+                    int(key.get("id") or 0),
+                ),
+            )
+            return chosen, keys, 0
+        # Priority (default): lowest priority number, then account id.
+        ordered = sorted(usable, key=lambda key: (int(key.get("priority") or 100), int(key.get("id") or 0)))
+        return ordered[0], keys, 0
 
     def _decrypt_key(self, key_row: dict[str, Any]) -> str:
         if self._secret_box is None:
@@ -344,8 +417,11 @@ class FreeLLMAPITransport:
         if key_row is None or self.db is None:
             return
         latency_ms = max(0, int((time.monotonic() - started) * 1000))
+        quota = parse_quota_headers(headers)
         if 200 <= status_code < 400:
-            self.db.record_key_outcome(key_row["id"], ok=True, status_code=status_code, latency_ms=latency_ms)
+            self.db.record_key_outcome(
+                key_row["id"], ok=True, status_code=status_code, latency_ms=latency_ms, quota=quota
+            )
         elif status_code in (429, 402):
             retry_after = parse_retry_after(header_value(headers, "retry-after"))
             seconds = retry_after if retry_after is not None else int((channel or {}).get("cooldown_seconds") or 60)
@@ -357,6 +433,7 @@ class FreeLLMAPITransport:
                 rate_limited=True,
                 cooldown_until=utcnow() + timedelta(seconds=max(0, seconds)),
                 error=f"http_{status_code}",
+                quota=quota,
             )
         else:
             self.db.record_key_outcome(
@@ -365,6 +442,7 @@ class FreeLLMAPITransport:
                 status_code=status_code,
                 latency_ms=latency_ms,
                 error=_error_text(body)[:200] or f"http_{status_code}",
+                quota=quota,
             )
 
     def _url_for(self, entry: LadderEntry) -> str:

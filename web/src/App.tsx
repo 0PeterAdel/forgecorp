@@ -123,6 +123,18 @@ function toSummary(thread: ThreadFull | ThreadSummary): ThreadSummary {
 
 const SAVED_CHANNEL_KEY = "forgecorp.channel.v1";
 
+/** True when two polled snapshots match, ignoring volatile server timestamps. */
+function sameSnapshot(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  try {
+    const clean = (value: unknown) =>
+      JSON.stringify(value, (key, v) => (key === "timestamp" ? undefined : v));
+    return clean(a) === clean(b);
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
   const [view, setViewState] = useState<ViewKey>("home");
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
@@ -229,7 +241,8 @@ export default function App() {
   /* ------------------------------------------------------------ data loads */
   async function refreshTelemetry() {
     try {
-      setTelemetry(await getTelemetry());
+      const data = await getTelemetry();
+      setTelemetry((prev) => (prev && sameSnapshot(prev, data) ? prev : data));
     } catch {
       /* keep last snapshot */
     }
@@ -238,7 +251,8 @@ export default function App() {
   async function refreshFleet(force = true) {
     setFleetLoading(true);
     try {
-      setFleet(await getFleet(force));
+      const data = await getFleet(force);
+      setFleet((prev) => (prev && sameSnapshot(prev, data) ? prev : data));
       if (force) void refreshTelemetry();
     } catch (err) {
       toast(`Fleet refresh failed: ${err instanceof Error ? err.message : String(err)}`, "warn");
@@ -258,8 +272,10 @@ export default function App() {
   async function refreshBoard() {
     try {
       const [taskData, approvalData] = await Promise.all([getTasks(), getApprovals()]);
-      setTasks(taskData.tasks ?? []);
-      setApprovals(approvalData.cards ?? []);
+      const nextTasks = taskData.tasks ?? [];
+      const nextApprovals = approvalData.cards ?? [];
+      setTasks((prev) => (sameSnapshot(prev, nextTasks) ? prev : nextTasks));
+      setApprovals((prev) => (sameSnapshot(prev, nextApprovals) ? prev : nextApprovals));
     } catch {
       /* keep last */
     }

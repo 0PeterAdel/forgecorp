@@ -203,7 +203,7 @@ export function BoardView({
                   const canRetry = ["paused", "cancelled", "failed", "needs_human", "blocked"].includes(task.status);
                   const canCancel = !["done", "cancelled"].includes(task.status);
                   return (
-                    <motion.div key={task.id} className="kcard" layout initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}>
+                    <motion.div key={task.id} className="kcard" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}>
                       <div className="kcard-top">
                         <span className="role-chip">{roleBadge(task.role)}</span>
                         <span className="task-id mono">{task.id}</span>

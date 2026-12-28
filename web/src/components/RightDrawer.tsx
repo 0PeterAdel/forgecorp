@@ -211,7 +211,7 @@ function OverviewTab({ telemetry, models, selectedChannel, messages }: {
           percent={Math.min(100, (telemetry?.worktrees ?? 0) * 20)}
         />
         <Meter
-          label="FreeLLMAPI pool"
+          label="Model pool"
           icon={Layers}
           display={`${telemetry?.models_count ?? 0} models`}
           percent={telemetry && telemetry.models_count > 0 ? 100 : 4}

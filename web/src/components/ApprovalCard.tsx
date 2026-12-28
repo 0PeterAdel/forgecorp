@@ -36,8 +36,7 @@ export function ApprovalCard({ card, onApprove, onReject, compact = false }: Pro
       className={`glass approval-card ${pending ? "pending" : card.status} ${compact ? "compact" : ""}`}
       initial={{ opacity: 0, y: 10, scale: 0.985 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
-      transition={{ type: "spring", stiffness: 320, damping: 28 }}
-      layout
+      transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
     >
       <div className="approval-head">
         <div className="approval-title">

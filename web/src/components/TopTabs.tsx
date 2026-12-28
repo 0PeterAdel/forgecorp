@@ -44,7 +44,7 @@ export function TopTabs({
           const Icon = thread.kind === "boardroom" ? AudioLines : MessageSquare;
           return (
             <div key={thread.id} className={`tab-wrap ${active ? "active" : ""}`}>
-              {active && <motion.span layoutId="tab-glow" className="tab-active-bg" transition={{ type: "spring", stiffness: 420, damping: 34 }} />}
+              {active && <motion.span layoutId="tab-glow" className="tab-active-bg" transition={{ type: "tween", duration: 0.2, ease: [0.22, 1, 0.36, 1] }} />}
               <button
                 type="button"
                 role="tab"

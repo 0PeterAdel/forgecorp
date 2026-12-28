@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
 import json
 import os
 import subprocess
@@ -47,7 +48,7 @@ from forgecorp.mcp_hub.internal_mcp import (
     create_mcp_router,
 )
 from forgecorp.memory.ace_playbook import ACEMemory
-from forgecorp.routing import provider_hub
+from forgecorp.routing import provider_catalog, provider_control, provider_hub, unified_gateway
 from forgecorp.routing.ladder import CapabilityRouter, config_dir, load_roles
 from forgecorp.routing.secret_proxy import redact_secrets
 
@@ -172,6 +173,65 @@ class ProviderKeyUpdate(BaseModel):
     secret: str | None = None
     enabled: StrictBool | None = None
     reset_health: bool = False
+    priority: int | None = None
+    weight: int | None = None
+    rotation_strategy: str | None = None
+
+
+class ProviderKeyBulkCreate(BaseModel):
+    provider_slug: str
+    keys: list[str] = Field(default_factory=list)
+    secret: str | None = None
+    label: str | None = None
+    enabled: bool = True
+    custom_base_url: str | None = None
+    protocol: str | None = None
+    priority: int = 100
+    weight: int = 1
+
+
+class ProviderImportRequest(BaseModel):
+    content: str = ""
+    content_base64: str | None = None
+    filename: str = ""
+    dry_run: bool = True
+
+
+class ProviderCustomCreate(BaseModel):
+    name: str
+    base_url: str
+    protocol: str = "openai"
+    api_key: str | None = None
+    models: list[str] | str = Field(default_factory=list)
+    label: str | None = None
+    priority: int = 100
+    weight: int = 1
+
+
+class ProviderSlugPatch(BaseModel):
+    enabled: StrictBool | None = None
+    rotation_strategy: str | None = None
+    base_url: str | None = None
+    name: str | None = None
+    priority: int | None = None
+    weight: int | None = None
+
+
+class ProviderCheckAll(BaseModel):
+    auto_disable_failed: bool = False
+
+
+class UnifiedKeyPatch(BaseModel):
+    require_auth_localhost: StrictBool | None = None
+
+
+class AnthropicConfigPatch(BaseModel):
+    aliases: dict[str, str] | None = None
+    require_auth_localhost: StrictBool | None = None
+
+
+class QuotaSettingsPatch(BaseModel):
+    auto_disable_dead: StrictBool
 
 
 class ProviderTestAll(BaseModel):
@@ -382,6 +442,10 @@ def create_app(
         provider_hub.ensure_default_channel(database, secret_box)
     except Exception:  # noqa: BLE001 - channel seeding must never block startup
         pass
+    try:
+        unified_gateway.ensure_unified_key(database, secret_box)
+    except Exception:  # noqa: BLE001 - key seeding must never block startup
+        pass
 
     def _router_settings() -> dict[str, Any]:
         stored = database.get_settings()
@@ -515,11 +579,68 @@ def create_app(
     def _validate_channel_fields(provider_type: str | None, rotation_strategy: str | None, base_url: str | None) -> None:
         if provider_type is not None and provider_type not in provider_hub.PROVIDER_TYPES:
             raise HTTPException(status_code=400, detail=f"provider_type must be one of {list(provider_hub.PROVIDER_TYPES)}")
-        if rotation_strategy is not None and rotation_strategy not in provider_hub.ROTATION_STRATEGIES:
+        if rotation_strategy is not None and rotation_strategy not in provider_hub.ALL_ROTATION_STRATEGIES:
             raise HTTPException(status_code=400, detail=f"rotation_strategy must be one of {list(provider_hub.ROTATION_STRATEGIES)}")
         if base_url:
             if not base_url.startswith(("http://", "https://")) or len(base_url) > 400:
                 raise HTTPException(status_code=400, detail="base_url must be an http(s) URL")
+
+    def _unified_key_payload(request: Request) -> dict[str, Any]:
+        row = unified_gateway.ensure_unified_key(database, secret_box)
+        root = str(request.base_url).rstrip("/")
+        return {
+            "masked": row.get("masked_key") or "",
+            "key_preview": row.get("masked_key") or "",
+            "require_auth_localhost": bool(row.get("require_auth_localhost")),
+            "anthropic_aliases": row.get("anthropic_aliases") or {},
+            "base_url": root,
+            "openai_base_url": f"{root}/v1",
+            "anthropic_base_url": f"{root}/anthropic",
+            "models_url": f"{root}/v1/models",
+            "created_at": row.get("created_at"),
+            "updated_at": row.get("updated_at"),
+        }
+
+    def _cli_loopback(request: Request) -> bool:
+        host = request.client.host if request.client else ""
+        return host in {"127.0.0.1", "::1", "localhost", "testclient"}
+
+    def _check_unified_auth(request: Request, *, anthropic: bool = False) -> dict[str, Any]:
+        row = unified_gateway.ensure_unified_key(database, secret_box)
+        plain = unified_gateway.reveal_unified_key(database, secret_box)[0]
+        token = ""
+        if anthropic:
+            token = (request.headers.get("x-api-key") or "").strip()
+        if not token:
+            auth = request.headers.get("authorization") or ""
+            if auth.lower().startswith("bearer "):
+                token = auth[7:].strip()
+        if not token:
+            token = (request.headers.get("x-api-key") or "").strip()
+        if token:
+            if not plain or not hmac.compare_digest(token, plain):
+                raise HTTPException(status_code=401, detail="Invalid ORX unified API key")
+            return row
+        if _cli_loopback(request) and not row.get("require_auth_localhost"):
+            return row
+        raise HTTPException(status_code=401, detail="Missing ORX unified API key")
+
+    def _track_agent(request: Request, model: str | None) -> str:
+        headers = {key.lower(): value for key, value in request.headers.items()}
+        slug = provider_catalog.detect_agent_slug(headers)
+        try:
+            database.record_agent_connection(slug, model)
+        except Exception:  # noqa: BLE001 - tracking must not fail a request
+            pass
+        return slug
+
+    def _provider_entry_by_slug(slug: str) -> dict[str, Any] | None:
+        payload = provider_control.overview_payload(database, secret_box)
+        target = provider_control.normalize_slug(slug)
+        for entry in payload["providers"]:
+            if entry["slug"] == target or entry.get("provider_type") == target:
+                return entry
+        return None
 
     def _sync_router_live() -> None:
         settings = _router_settings()
@@ -1491,8 +1612,27 @@ def create_app(
             fields["secret_ref"] = secret_box.encrypt(secret)
         if payload.enabled is not None:
             fields["enabled"] = payload.enabled
+            if payload.enabled:
+                if str(key_row.get("status") or "") == "disabled":
+                    fields["status"] = "untested"
+                    fields["health_status"] = "unknown"
+                    fields["last_error"] = None
+                    fields["cooldown_until"] = None
+            else:
+                fields["status"] = "disabled"
+        if payload.priority is not None:
+            fields["priority"] = max(0, min(int(payload.priority), 10000))
+        if payload.weight is not None:
+            fields["weight"] = max(1, min(int(payload.weight), 100))
+        if payload.rotation_strategy is not None:
+            if payload.rotation_strategy not in provider_hub.ALL_ROTATION_STRATEGIES:
+                raise HTTPException(status_code=400, detail=f"rotation_strategy must be one of {list(provider_hub.ROTATION_STRATEGIES)}")
+            fields["rotation_strategy"] = payload.rotation_strategy
         if payload.reset_health:
-            fields.update({"health_status": "unknown", "last_error": None, "cooldown_until": None})
+            fields.update({
+                "health_status": "unknown", "status": "untested" if key_row.get("enabled") else "disabled",
+                "last_error": None, "cooldown_until": None,
+            })
         updated = database.update_provider_key(key_id, **fields)
         database.audit("providers.key_updated", actor="human", target=str(key_id), detail={"fields": sorted(fields)})
         return {"key": provider_hub.public_key(secret_box, updated)}  # type: ignore[arg-type]
@@ -1514,7 +1654,7 @@ def create_app(
             raise HTTPException(status_code=404, detail="Provider channel not found")
         secret = provider_hub.channel_secret(secret_box, key_row)
         result = await provider_hub.probe_key(channel, secret)
-        _apply_probe_result(key_row, channel, result)
+        provider_control.apply_probe_result(database, key_row, channel, result)
         database.audit("providers.key_tested", actor="human", target=str(key_id),
                        detail={"ok": result.get("ok"), "status_code": result.get("status_code")})
         refreshed = database.get_provider_key(key_id)
@@ -1538,10 +1678,10 @@ def create_app(
         async def run(key_row: dict[str, Any]) -> dict[str, Any]:
             secret = provider_hub.channel_secret(secret_box, key_row)
             result = await provider_hub.probe_key(channel, secret)
-            _apply_probe_result(key_row, channel, result)
+            provider_control.apply_probe_result(database, key_row, channel, result)
             disabled = False
             if auto_disable and not result.get("ok"):
-                database.update_provider_key(int(key_row["id"]), enabled=False)
+                database.update_provider_key(int(key_row["id"]), enabled=False, status="disabled")
                 disabled = True
             return {
                 "key_id": key_row["id"],
@@ -1591,6 +1731,454 @@ def create_app(
             "ok": bool(result.get("ok")), "count": int(result.get("count") or 0),
         })
         return {"channel_id": channel_id, **result}
+
+    # ------------------------------------------ ORX unified gateway (/v1)
+    @app.get("/v1/models")
+    async def unified_models(request: Request) -> dict[str, Any]:
+        _check_unified_auth(request)
+        _track_agent(request, None)
+        transport = getattr(capability_router, "transport", None) if capability_router is not None else None
+        models = await unified_gateway.list_models(database, transport=transport)
+        return {"object": "list", "data": models}
+
+    async def _read_json_body(request: Request) -> dict[str, Any]:
+        try:
+            body = await request.json()
+        except Exception as exc:  # noqa: BLE001 - invalid JSON is a client error
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="JSON body must be an object")
+        return body
+
+    @app.post("/v1/chat/completions")
+    async def unified_chat_completions(request: Request) -> JSONResponse:
+        _check_unified_auth(request)
+        body = await _read_json_body(request)
+        model = str(body.get("model") or "auto")
+        _track_agent(request, model)
+        result = await unified_gateway.complete(
+            database, secret_box, request_format="openai", body=body, model=model
+        )
+        content = result["body"] if isinstance(result["body"], dict) else {"error": {"message": str(result["body"])}}
+        if result["ok"]:
+            return JSONResponse(status_code=200, content=content)
+        status = int(result["status_code"] or 502)
+        if not 400 <= status < 600:
+            status = 502
+        return JSONResponse(status_code=status, content=content)
+
+    async def _unified_messages(request: Request) -> JSONResponse:
+        row = _check_unified_auth(request, anthropic=True)
+        body = await _read_json_body(request)
+        raw_model = str(body.get("model") or "auto")
+        model = unified_gateway.resolve_anthropic_alias(row, raw_model)
+        body = {**body, "model": model}
+        _track_agent(request, model)
+        result = await unified_gateway.complete(
+            database, secret_box, request_format="anthropic", body=body, model=model
+        )
+        content = result["body"] if isinstance(result["body"], dict) else {"error": {"message": str(result["body"])}}
+        if result["ok"]:
+            return JSONResponse(status_code=200, content=content)
+        status = int(result["status_code"] or 502)
+        if not 400 <= status < 600:
+            status = 502
+        return JSONResponse(status_code=status, content=content)
+
+    @app.post("/v1/messages")
+    async def unified_messages(request: Request) -> JSONResponse:
+        return await _unified_messages(request)
+
+    @app.post("/anthropic/v1/messages")
+    async def unified_anthropic_messages(request: Request) -> JSONResponse:
+        return await _unified_messages(request)
+
+    # ------------------------------------- providers control plane (v4)
+    @app.get("/api/providers/overview")
+    async def providers_overview() -> dict[str, Any]:
+        return provider_control.overview_payload(database, secret_box)
+
+    @app.post("/api/providers/keys", status_code=201)
+    async def add_provider_accounts(payload: ProviderKeyBulkCreate) -> dict[str, Any]:
+        raw_slug = payload.provider_slug.strip().lower()
+        if raw_slug in {"custom-openai", "custom-anthropic"} and not (payload.custom_base_url or "").strip():
+            raise HTTPException(status_code=400, detail="Use the Custom endpoint form to add a custom base URL")
+        slug = raw_slug if raw_slug.startswith("custom:") else provider_control.normalize_slug(raw_slug)
+        if provider_catalog.catalog_entry(slug) is None and not slug.startswith("custom:"):
+            raise HTTPException(status_code=400, detail=f"Unknown provider: {payload.provider_slug}")
+        channel = provider_control.find_channel_by_slug(database, slug)
+        if channel is None:
+            if slug.startswith("custom:"):
+                raise HTTPException(status_code=404, detail=f"Custom endpoint not found: {slug}")
+            try:
+                channel = provider_control.ensure_channel_for_slug(
+                    database, slug, base_url=(payload.custom_base_url or "").strip()
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        entry = provider_catalog.catalog_entry(str(channel["provider_type"]))
+        auth_mode = (entry or {}).get("auth_mode", "api_key")
+        secrets_list = [str(item).strip() for item in payload.keys if str(item).strip()]
+        if not secrets_list and payload.secret and payload.secret.strip():
+            secrets_list = [payload.secret.strip()]
+        if not secrets_list and auth_mode == "no_key":
+            database.update_provider_channel(int(channel["id"]), enabled=True)
+            database.audit("providers.no_key_enabled", actor="human", target=slug)
+            return {"added": [], "key": None, "enabled_no_key": True, "provider": _provider_entry_by_slug(slug)}
+        if not secrets_list:
+            raise HTTPException(status_code=400, detail="secret or keys must not be empty")
+        if any(len(secret) > 4000 for secret in secrets_list):
+            raise HTTPException(status_code=400, detail="secret is too long")
+        protocol = (payload.protocol or "").strip()
+        if protocol and protocol not in provider_catalog.PROTOCOLS:
+            raise HTTPException(status_code=400, detail="protocol must be openai, anthropic, gemini, or search")
+        if not protocol:
+            protocol = provider_catalog.protocol_for(str(channel["provider_type"]))
+        existing = database.list_provider_keys(int(channel["id"]))
+        added: list[dict[str, Any]] = []
+        for index, secret in enumerate(secrets_list, start=1):
+            base_label = (payload.label or "").strip()
+            if base_label:
+                label = base_label if len(secrets_list) == 1 else f"{base_label} {index}"
+            else:
+                label = f"Key {len(existing) + index}"
+            key = database.create_provider_key(
+                int(channel["id"]), label[:80], secret_box.encrypt(secret),
+                enabled=payload.enabled,
+                provider_slug=str(channel["provider_type"]),
+                custom_base_url=(payload.custom_base_url or "").strip(),
+                protocol=protocol,
+                priority=max(0, min(int(payload.priority), 10000)),
+                weight=max(1, min(int(payload.weight), 100)),
+            )
+            if key is not None:
+                added.append(provider_hub.public_key(secret_box, key))
+        database.update_provider_channel(int(channel["id"]), enabled=True)
+        database.audit(
+            "providers.accounts_added", actor="human", target=str(channel["id"]),
+            detail={"provider_slug": slug, "count": len(added)},
+        )
+        _sync_router_live()
+        return {
+            "added": added,
+            "key": added[0] if added else None,
+            "provider": _provider_entry_by_slug(str(channel["provider_type"]).split(":", 1)[-1] if str(channel["provider_type"]).startswith("custom:") else str(channel["provider_type"])),
+        }
+
+    @app.post("/api/providers/keys/import")
+    async def import_provider_keys(payload: ProviderImportRequest) -> dict[str, Any]:
+        content = payload.content or ""
+        if payload.content_base64:
+            try:
+                content = base64.b64decode(payload.content_base64, validate=True).decode("utf-8")
+            except (ValueError, UnicodeDecodeError) as exc:
+                raise HTTPException(status_code=400, detail="content_base64 is not valid UTF-8 base64") from exc
+        if len(content) > 512_000:
+            raise HTTPException(status_code=400, detail="import file is too large")
+        parsed = provider_control.parse_key_bundle(content, payload.filename or "")
+        preview = provider_control.preview_entries(parsed)
+        if payload.dry_run:
+            return {
+                "dry_run": True,
+                "format": parsed["format"],
+                "detected": len(preview),
+                "entries": preview,
+                "skipped": parsed["skipped"],
+            }
+        imported = 0
+        duplicates = 0
+        created_entries: list[dict[str, Any]] = []
+        for entry in parsed["entries"]:
+            slug = entry["provider_slug"]
+            try:
+                channel = provider_control.ensure_channel_for_slug(database, slug)
+            except ValueError:
+                continue
+            existing_secrets: set[str] = set()
+            for existing_key in database.list_provider_keys(int(channel["id"])):
+                try:
+                    existing_secrets.add(secret_box.decrypt(str(existing_key.get("secret_ref") or "")))
+                except ValueError:
+                    continue
+            if entry["secret"] in existing_secrets:
+                duplicates += 1
+                continue
+            database.create_provider_key(
+                int(channel["id"]), (entry["label"] or f"Key {imported + 1}")[:80],
+                secret_box.encrypt(entry["secret"]),
+                provider_slug=str(channel["provider_type"]),
+                protocol=provider_catalog.protocol_for(str(channel["provider_type"])),
+            )
+            database.update_provider_channel(int(channel["id"]), enabled=True)
+            imported += 1
+            created_entries.append({
+                "provider_slug": entry["provider_slug"],
+                "provider_name": entry["provider_name"],
+                "label": entry["label"],
+                "masked": mask_secret(entry["secret"]),
+            })
+        database.audit("providers.keys_imported", actor="human", target="import", detail={"imported": imported, "duplicates": duplicates})
+        if imported:
+            _sync_router_live()
+        return {
+            "dry_run": False,
+            "format": parsed["format"],
+            "imported": imported,
+            "duplicates": duplicates,
+            "entries": created_entries,
+            "skipped": parsed["skipped"],
+        }
+
+    @app.post("/api/providers/custom", status_code=201)
+    async def create_custom_endpoint(payload: ProviderCustomCreate) -> dict[str, Any]:
+        name = payload.name.strip()[:80]
+        base_url = payload.base_url.strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="name must not be empty")
+        if not base_url.startswith(("http://", "https://")) or len(base_url) > 400:
+            raise HTTPException(status_code=400, detail="base_url must be an http(s) URL")
+        if payload.protocol not in {"openai", "anthropic"}:
+            raise HTTPException(status_code=400, detail="protocol must be openai or anthropic")
+        raw_models = payload.models
+        if isinstance(raw_models, str):
+            model_items = [part.strip() for part in raw_models.replace("\n", ",").split(",") if part.strip()]
+        else:
+            model_items = []
+            for item in raw_models:
+                for part in str(item).replace("\n", ",").split(","):
+                    if part.strip():
+                        model_items.append(part.strip())
+        base_slug = provider_control.custom_slug_from_name(name)
+        slug = base_slug
+        counter = 2
+        while provider_control.find_channel_by_slug(database, slug) is not None:
+            slug = f"{base_slug}-{counter}"
+            counter += 1
+        provider_type = f"custom:{slug}"
+        channel = database.create_provider_channel(
+            name, provider_type, base_url=base_url, enabled=True,
+            priority=max(0, min(int(payload.priority), 10000)),
+            rotation_strategy="priority",
+        )
+        api_key = (payload.api_key or "").strip()
+        database.create_provider_key(
+            int(channel["id"]),
+            (payload.label or "Primary key").strip()[:80],
+            secret_box.encrypt(api_key) if api_key else "",
+            enabled=True,
+            provider_slug=provider_type,
+            custom_base_url=base_url,
+            protocol=payload.protocol,
+            custom_models=model_items,
+            weight=max(1, min(int(payload.weight), 100)),
+        )
+        database.audit("providers.custom_endpoint_created", actor="human", target=provider_type,
+                       detail={"name": name, "protocol": payload.protocol, "models": len(model_items)})
+        _sync_router_live()
+        return {
+            "provider": _provider_entry_by_slug(provider_type),
+            "endpoint": {"slug": slug, "name": name, "base_url": base_url, "protocol": payload.protocol, "models": model_items},
+        }
+
+    @app.post("/api/providers/enable-no-key")
+    async def enable_no_key_providers() -> dict[str, Any]:
+        enabled_slugs: list[str] = []
+        for entry in provider_catalog.PROVIDER_CATALOG:
+            if entry["auth_mode"] != "no_key":
+                continue
+            channel = provider_control.find_channel_by_slug(database, entry["slug"])
+            if channel is None:
+                channel = provider_control.ensure_channel_for_slug(database, entry["slug"])
+            if not channel.get("enabled"):
+                database.update_provider_channel(int(channel["id"]), enabled=True)
+            enabled_slugs.append(entry["slug"])
+        database.audit("providers.no_key_enabled_all", actor="human", target="catalog", detail={"count": len(enabled_slugs)})
+        _sync_router_live()
+        return {
+            "enabled": len(enabled_slugs),
+            "slugs": enabled_slugs,
+            "overview": provider_control.overview_payload(database, secret_box),
+        }
+
+    @app.post("/api/providers/check-all")
+    async def check_all_provider_keys(payload: ProviderCheckAll | None = None) -> dict[str, Any]:
+        auto_disable = bool(payload.auto_disable_failed) if payload else False
+        tasks: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for channel in database.list_provider_channels():
+            if not channel.get("enabled"):
+                continue
+            if provider_catalog.is_search_provider(str(channel.get("provider_type") or "")):
+                continue
+            for key in database.list_provider_keys(int(channel["id"])):
+                if key.get("enabled"):
+                    tasks.append((channel, key))
+        semaphore = asyncio.Semaphore(6)
+
+        async def run(channel: dict[str, Any], key_row: dict[str, Any]) -> dict[str, Any]:
+            async with semaphore:
+                secret = provider_hub.channel_secret(secret_box, key_row)
+                result = await provider_hub.probe_key(channel, secret)
+                provider_control.apply_probe_result(database, key_row, channel, result)
+                disabled = False
+                if auto_disable and not result.get("ok"):
+                    database.update_provider_key(int(key_row["id"]), enabled=False, status="disabled")
+                    disabled = True
+                return {
+                    "key_id": key_row["id"],
+                    "channel_id": key_row["channel_id"],
+                    "provider_slug": key_row.get("provider_slug") or channel.get("provider_type"),
+                    "label": key_row.get("label"),
+                    "masked": provider_hub.key_preview(secret_box, key_row),
+                    "ok": bool(result.get("ok")),
+                    "latency_ms": int(result.get("latency_ms") or 0),
+                    "status_code": result.get("status_code"),
+                    "error": result.get("error"),
+                    "auto_disabled": disabled,
+                }
+
+        results = await asyncio.gather(*(run(channel, key_row) for channel, key_row in tasks)) if tasks else []
+        summary = {
+            "tested": len(results),
+            "passed": sum(1 for item in results if item["ok"]),
+            "failed": sum(1 for item in results if not item["ok"]),
+            "auto_disabled": sum(1 for item in results if item["auto_disabled"]),
+        }
+        database.audit("providers.checked_all", actor="human", target="all", detail=summary)
+        return {"channel_id": 0, **summary, "results": results}
+
+    @app.patch("/api/providers/quotas/settings")
+    async def patch_quota_settings(payload: QuotaSettingsPatch) -> dict[str, Any]:
+        database.set_settings({"auto_disable_dead": bool(payload.auto_disable_dead)})
+        database.audit("providers.quota_settings_updated", actor="human", target="quota",
+                       detail={"auto_disable_dead": bool(payload.auto_disable_dead)})
+        return {"auto_disable_dead": bool(payload.auto_disable_dead)}
+
+    @app.post("/api/providers/keys/{key_id}/clear-cooldown")
+    async def clear_key_cooldown(key_id: int) -> dict[str, Any]:
+        key_row = database.get_provider_key(key_id)
+        if key_row is None:
+            raise HTTPException(status_code=404, detail=f"Provider key not found: {key_id}")
+        updated = database.update_provider_key(
+            key_id, cooldown_until=None, last_error=None, health_status="ok",
+            status="healthy" if key_row.get("enabled") else "disabled",
+        )
+        database.audit("providers.cooldown_cleared", actor="human", target=str(key_id))
+        return {"cleared": True, "key": provider_hub.public_key(secret_box, updated)}  # type: ignore[arg-type]
+
+    @app.get("/api/providers/quota-signals")
+    async def provider_quota_signals() -> dict[str, Any]:
+        return provider_control.quota_signals_payload(database, secret_box)
+
+    @app.get("/api/providers/export")
+    async def export_providers() -> JSONResponse:
+        payload = provider_control.export_payload(database, secret_box)
+        database.audit("providers.exported", actor="human", target="export")
+        return JSONResponse(
+            content=payload,
+            headers={"Content-Disposition": 'attachment; filename="orx-providers-export.json"'},
+        )
+
+    @app.get("/api/providers/unified-key")
+    async def get_unified_key(request: Request) -> dict[str, Any]:
+        return _unified_key_payload(request)
+
+    @app.post("/api/providers/unified-key/reveal")
+    async def reveal_orx_unified_key(request: Request) -> dict[str, Any]:
+        raw, row = unified_gateway.reveal_unified_key(database, secret_box)
+        database.audit("providers.unified_key_revealed", actor="human", target="unified")
+        return {"key": raw, "unified_key": _unified_key_payload(request), "masked": row.get("masked_key") or ""}
+
+    @app.post("/api/providers/unified-key/regenerate")
+    async def regenerate_orx_unified_key(request: Request) -> dict[str, Any]:
+        raw, row = unified_gateway.rotate_unified_key(database, secret_box)
+        database.audit("providers.unified_key_regenerated", actor="human", target="unified")
+        return {"key": raw, "unified_key": _unified_key_payload(request), "masked": row.get("masked_key") or ""}
+
+    @app.patch("/api/providers/unified-key")
+    async def patch_orx_unified_key(request: Request, payload: UnifiedKeyPatch) -> dict[str, Any]:
+        unified_gateway.ensure_unified_key(database, secret_box)
+        if payload.require_auth_localhost is not None:
+            database.patch_unified_key_row(require_auth_localhost=bool(payload.require_auth_localhost))
+            database.audit("providers.unified_key_updated", actor="human", target="unified",
+                           detail={"require_auth_localhost": bool(payload.require_auth_localhost)})
+        return _unified_key_payload(request)
+
+    @app.patch("/api/providers/anthropic-config")
+    async def patch_anthropic_config(request: Request, payload: AnthropicConfigPatch) -> dict[str, Any]:
+        unified_gateway.ensure_unified_key(database, secret_box)
+        if payload.aliases is not None:
+            aliases = {str(key)[:60]: str(value)[:120] for key, value in payload.aliases.items()}
+            database.patch_unified_key_row(anthropic_aliases=aliases)
+        if payload.require_auth_localhost is not None:
+            database.patch_unified_key_row(require_auth_localhost=bool(payload.require_auth_localhost))
+        database.audit("providers.anthropic_config_updated", actor="human", target="anthropic",
+                       detail={"aliases": sorted((payload.aliases or {}).keys())})
+        return _unified_key_payload(request)
+
+    @app.get("/api/providers/agents")
+    async def provider_agents(request: Request, reveal: bool = False) -> dict[str, Any]:
+        default_model = "auto"
+        for channel in database.list_provider_channels():
+            if not channel.get("enabled"):
+                continue
+            for key in database.list_provider_keys(int(channel["id"])):
+                models = key.get("custom_models") or []
+                if key.get("enabled") and models:
+                    default_model = str(models[0])
+                    break
+            if default_model != "auto":
+                break
+        payload = provider_control.agents_payload(
+            database, secret_box, str(request.base_url).rstrip("/"),
+            reveal=bool(reveal), default_model=default_model,
+        )
+        payload["overview"] = {
+            "secret_storage": secret_box.status(),
+        }
+        return payload
+
+    @app.patch("/api/providers/{slug}")
+    async def patch_provider_by_slug(slug: str, payload: ProviderSlugPatch) -> dict[str, Any]:
+        clean = slug.strip().lower()
+        if clean.startswith("custom:"):
+            target = clean
+        else:
+            target = provider_control.normalize_slug(clean)
+        if payload.rotation_strategy is not None and payload.rotation_strategy not in provider_hub.ALL_ROTATION_STRATEGIES:
+            raise HTTPException(status_code=400, detail=f"rotation_strategy must be one of {list(provider_hub.ROTATION_STRATEGIES)}")
+        if payload.base_url is not None:
+            base_url = payload.base_url.strip()
+            if base_url and (not base_url.startswith(("http://", "https://")) or len(base_url) > 400):
+                raise HTTPException(status_code=400, detail="base_url must be an http(s) URL")
+        channel = provider_control.find_channel_by_slug(database, target)
+        if channel is None:
+            if provider_catalog.catalog_entry(target) is None and not target.startswith("custom:"):
+                raise HTTPException(status_code=404, detail=f"Unknown provider: {slug}")
+            if payload.enabled:
+                try:
+                    channel = provider_control.ensure_channel_for_slug(database, target)
+                except ValueError as exc:
+                    raise HTTPException(status_code=404, detail=str(exc)) from exc
+            else:
+                raise HTTPException(status_code=404, detail=f"Provider not configured: {slug}")
+        fields: dict[str, Any] = {}
+        if payload.enabled is not None:
+            fields["enabled"] = payload.enabled
+        if payload.rotation_strategy is not None:
+            fields["rotation_strategy"] = payload.rotation_strategy
+        if payload.base_url is not None and payload.base_url.strip():
+            fields["base_url"] = payload.base_url.strip()
+        if payload.name is not None and payload.name.strip():
+            fields["name"] = payload.name.strip()[:80]
+        if payload.priority is not None:
+            fields["priority"] = max(0, min(int(payload.priority), 10000))
+        if payload.weight is not None:
+            fields["weight"] = max(1, min(int(payload.weight), 100))
+        if fields:
+            database.update_provider_channel(int(channel["id"]), **fields)
+        database.audit("providers.provider_updated", actor="human", target=target, detail={"fields": sorted(fields)})
+        _sync_router_live()
+        return {"provider": _provider_entry_by_slug(str(channel["provider_type"]).split(":", 1)[-1] if str(channel["provider_type"]).startswith("custom:") else target)}
 
     # ---------------------------------------------------- integrations hub API
     def _skills_payload() -> dict[str, Any]:
@@ -2192,7 +2780,7 @@ def create_app(
 
         @app.get("/{full_path:path}", include_in_schema=False)
         async def spa_fallback(full_path: str) -> FileResponse:
-            if full_path.startswith(("api/", "ws/", "mcp", "sse", "messages")):
+            if full_path.startswith(("api/", "ws/", "v1/", "anthropic/", "mcp", "sse", "messages")):
                 raise HTTPException(status_code=404, detail="Not found")
             candidate = (static_dir / full_path).resolve()
             if full_path and candidate.is_relative_to(static_dir) and candidate.is_file():

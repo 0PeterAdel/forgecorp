@@ -1,4 +1,5 @@
 import type {
+  AgentsResponse,
   AppConnectorInfo,
   ApprovalCard,
   BackendSettings,
@@ -11,9 +12,15 @@ import type {
   McpServerInfo,
   ModelsResponse,
   PlaybooksResponse,
+  ProviderAccountInfo,
+  ProviderCatalogEntry,
   ProviderChannelInfo,
   ProviderKeyInfo,
+  ProvidersOverview,
   ProvidersResponse,
+  QuotaSignalsResponse,
+  UnifiedKeyInfo,
+  ImportPreviewResponse,
   RoleInfo,
   SettingsResponse,
   SkillInfo,
@@ -150,6 +157,74 @@ export const updateProviderRouter = (payload: { base_url?: string; default_rotat
     method: "PUT",
     body: JSON.stringify(payload),
   });
+
+/* ------------------------------------------------ ORX provider control plane v4 */
+export const getProvidersOverview = () => api<ProvidersOverview>("/api/providers/overview");
+export const addProviderAccounts = (payload: {
+  provider_slug: string;
+  secret?: string;
+  keys?: string[];
+  label?: string;
+  custom_base_url?: string;
+  protocol?: string;
+}) =>
+  api<{ added: ProviderAccountInfo[]; key: ProviderAccountInfo | null; enabled_no_key?: boolean; provider: unknown }>(
+    "/api/providers/keys",
+    { method: "POST", body: JSON.stringify(payload) },
+  );
+export const importProviderKeys = (payload: { content?: string; content_base64?: string; filename?: string; dry_run: boolean }) =>
+  api<ImportPreviewResponse>("/api/providers/keys/import", { method: "POST", body: JSON.stringify(payload) });
+export const createCustomProvider = (payload: {
+  name: string;
+  base_url: string;
+  protocol: string;
+  api_key?: string;
+  models: string;
+  label?: string;
+}) => api<{ provider: unknown; endpoint: { slug: string; name: string; base_url: string; protocol: string; models: string[] } }>(
+  "/api/providers/custom",
+  { method: "POST", body: JSON.stringify(payload) },
+);
+export const enableNoKeyProviders = () =>
+  api<{ enabled: number; slugs: string[]; overview: ProvidersOverview }>("/api/providers/enable-no-key", { method: "POST", body: "{}" });
+export const checkAllProviders = (autoDisableFailed = false) =>
+  api<{
+    tested: number;
+    passed: number;
+    failed: number;
+    auto_disabled: number;
+    results: Array<{ key_id: number; channel_id: number; provider_slug: string; label: string; masked: string; ok: boolean; latency_ms: number; status_code: number | null; error: string | null; auto_disabled: boolean }>;
+  }>("/api/providers/check-all", { method: "POST", body: JSON.stringify({ auto_disable_failed: autoDisableFailed }) });
+export const patchProviderBySlug = (slug: string, payload: {
+  enabled?: boolean; rotation_strategy?: string; base_url?: string; name?: string; priority?: number; weight?: number;
+}) => api<{ provider: ProviderCatalogEntry | null }>(`/api/providers/${encodeURIComponent(slug)}`, {
+  method: "PATCH", body: JSON.stringify(payload),
+});
+export const getProvidersExport = () => api<Record<string, unknown>>("/api/providers/export");
+export const getQuotaSignals = () => api<QuotaSignalsResponse>("/api/providers/quota-signals");
+export const patchQuotaSettings = (autoDisableDead: boolean) =>
+  api<{ auto_disable_dead: boolean }>("/api/providers/quotas/settings", {
+    method: "PATCH", body: JSON.stringify({ auto_disable_dead: autoDisableDead }),
+  });
+export const clearProviderCooldown = (keyId: number) =>
+  api<{ cleared: boolean; key: ProviderAccountInfo }>(`/api/providers/keys/${keyId}/clear-cooldown`, {
+    method: "POST", body: "{}",
+  });
+export const getUnifiedKey = () => api<UnifiedKeyInfo>("/api/providers/unified-key");
+export const revealUnifiedKey = () =>
+  api<{ key: string; masked: string; unified_key: UnifiedKeyInfo }>("/api/providers/unified-key/reveal", {
+    method: "POST", body: "{}",
+  });
+export const regenerateUnifiedKey = () =>
+  api<{ key: string; masked: string; unified_key: UnifiedKeyInfo }>("/api/providers/unified-key/regenerate", {
+    method: "POST", body: "{}",
+  });
+export const patchUnifiedKey = (payload: { require_auth_localhost?: boolean }) =>
+  api<UnifiedKeyInfo>("/api/providers/unified-key", { method: "PATCH", body: JSON.stringify(payload) });
+export const patchAnthropicConfig = (payload: { aliases?: Record<string, string>; require_auth_localhost?: boolean }) =>
+  api<UnifiedKeyInfo>("/api/providers/anthropic-config", { method: "PATCH", body: JSON.stringify(payload) });
+export const getProviderAgents = (reveal = false) =>
+  api<AgentsResponse>(`/api/providers/agents${reveal ? "?reveal=true" : ""}`);
 
 /* --------------------------------------------------------------- integrations */
 export const getIntegrationsSummary = () => api<IntegrationsSummary>("/api/integrations/summary");
