@@ -53,6 +53,7 @@ interface Props {
   onUpdateCoordinator: (provider: string) => void;
   onReset: () => void;
   onMentionRole: (name: string) => void;
+  onToggleMuteParticipant: (name: string, muted: boolean) => void;
   onStarter: (prompt: string) => void;
 }
 
@@ -117,6 +118,7 @@ export function BoardroomStage({
   onUpdateCoordinator,
   onReset,
   onMentionRole,
+  onToggleMuteParticipant,
   onStarter,
 }: Props) {
   const transcriptRef = useRef<HTMLDivElement | null>(null);
@@ -233,6 +235,7 @@ export function BoardroomStage({
             micActive={recording}
             onPinToggle={handlePinToggle}
             onMentionRole={onMentionRole}
+            onToggleMuteParticipant={onToggleMuteParticipant}
           />
 
           {/* Floating Bilingual Live Captions (CC) */}

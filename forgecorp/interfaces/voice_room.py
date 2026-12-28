@@ -79,8 +79,9 @@ _ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
 _LATIN_RE = re.compile(r"[A-Za-z]{2,}")
 _EXPLICIT_MENTION_RE = re.compile(r"(?<![\w@])@([\w\u0600-\u06FF_]+)", flags=re.IGNORECASE)
 _DECISION_LINE_RE = re.compile(
-    r"(?:decision|decided|agreed|approved|ship it|go/no-go|final verdict|"
-    r"قرار|تم\s+الاتفاق|اتفقنا|نعتمد|اعتمدنا|الموافقة|الاعتماد)\s*[:\-–—]?\s*(.+)",
+    r"(?:(?<![\w])(?:decision|decided|agreed|approved|go/no-go|final verdict)(?![\w])\s*[:\-–—]|"
+    r"(?<![\w])(?:decision|final verdict)\s+(?:is|to)\s+|"
+    r"(?:قرار|تم\s+الاتفاق|اتفقنا|نعتمد|اعتمدنا)\s*[:\-–—]?)\s*(.+)",
     flags=re.IGNORECASE,
 )
 _SPRINT_INTENT_RE = re.compile(

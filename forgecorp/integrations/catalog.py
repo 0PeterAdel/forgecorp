@@ -284,13 +284,22 @@ def ensure_seeded(db: Any, path: Path | None = None) -> int:
 
 # ------------------------------------------------------------------ search
 def _fts_query(q: str) -> str:
-    tokens = [token for token in re.split(r"[^a-zA-Z0-9_]+", q.strip().lower()) if token]
-    if not tokens:
+    raw = q.strip().lower()
+    if not raw:
         return ""
-    terms = []
-    for token in tokens[:8]:
-        escaped = token.replace('"', '""')
-        terms.append(f'"{escaped}"*')
+    terms: list[str] = []
+    for part in raw.split()[:8]:
+        sub = [token for token in re.split(r"[^a-zA-Z0-9_]+", part) if token]
+        if not sub:
+            continue
+        if len(sub) == 1:
+            escaped = sub[0].replace('"', '""')
+            terms.append(f'"{escaped}"*')
+        else:
+            # Keep hyphenated/dotted tokens (e.g. nonexistent-xyz-empty-state) as a phrase so
+            # unrelated tail words like "state" do not falsely match.
+            phrase = " ".join(token.replace('"', '""') for token in sub)
+            terms.append(f'"{phrase}"*')
     return " OR ".join(terms)
 
 

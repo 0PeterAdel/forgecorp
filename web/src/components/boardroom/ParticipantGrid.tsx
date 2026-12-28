@@ -1,4 +1,4 @@
-import { AtSign, MicOff, Pin, PinOff } from "lucide-react";
+import { AtSign, MicOff, Pin, PinOff, Volume2, VolumeX } from "lucide-react";
 import type { BoardroomParticipant } from "../../types";
 import { roleInitials } from "../../lib/format";
 import { BrandLogo } from "../providers/BrandLogo";
@@ -13,6 +13,7 @@ interface Props {
   micActive?: boolean;
   onPinToggle: (id: string) => void;
   onMentionRole: (name: string) => void;
+  onToggleMuteParticipant: (name: string, muted: boolean) => void;
 }
 
 function statusMeta(
@@ -55,9 +56,10 @@ function renderTile(
     isSpotlight?: boolean;
     onPinToggle: (id: string) => void;
     onMentionRole: (name: string) => void;
+    onToggleMuteParticipant: (name: string, muted: boolean) => void;
   },
 ) {
-  const { speaking, busy, activeRole, pinnedId, micActive, isSpotlight, onPinToggle, onMentionRole } = props;
+  const { speaking, busy, activeRole, pinnedId, micActive, isSpotlight, onPinToggle, onMentionRole, onToggleMuteParticipant } = props;
   const st = statusMeta(participant, speaking, busy, activeRole, micActive);
   const isSpeaking = st.key === "speaking";
   const isThinking = st.key === "thinking";
@@ -88,21 +90,37 @@ function renderTile(
         }
       }}
     >
-      {/* Top-right status pill + subtle pin action */}
+      {/* Top-right status pill + subtle quick actions */}
       <div className="tile-top-bar">
         {!participant.is_human && (
-          <button
-            type="button"
-            className="tile-quick-mention"
-            title={`Mention ${participant.handle}`}
-            aria-label={`Mention ${participant.handle} in composer`}
-            onClick={(event) => {
-              event.stopPropagation();
-              onMentionRole(participant.name);
-            }}
-          >
-            <AtSign size={11} strokeWidth={2.2} />
-          </button>
+          <div className="tile-top-actions">
+            <button
+              type="button"
+              className="tile-quick-mention"
+              title={`Mention ${participant.handle}`}
+              aria-label={`Mention ${participant.handle} in composer`}
+              onClick={(event) => {
+                event.stopPropagation();
+                onMentionRole(participant.name);
+              }}
+            >
+              <AtSign size={11} strokeWidth={2.2} />
+            </button>
+            <button
+              type="button"
+              className={`tile-quick-mention ${isMuted ? "is-muted-btn" : ""}`}
+              data-testid={`tile-mute-${participant.name}`}
+              title={isMuted ? `Unmute ${participant.display_name}` : `Mute ${participant.display_name}`}
+              aria-label={isMuted ? `Unmute ${participant.display_name}` : `Mute ${participant.display_name}`}
+              aria-pressed={isMuted}
+              onClick={(event) => {
+                event.stopPropagation();
+                onToggleMuteParticipant(participant.name, !isMuted);
+              }}
+            >
+              {isMuted ? <VolumeX size={11} strokeWidth={2.1} /> : <Volume2 size={11} strokeWidth={2.1} />}
+            </button>
+          </div>
         )}
         <span className={`persona-status tile-status ${st.key}`}>
           {isSpeaking && (
@@ -136,8 +154,8 @@ function renderTile(
       {/* Bottom bar: name + @handle on left, OFFICIAL LOGO-ONLY provider pill on right */}
       <div className="tile-bottom-bar">
         <div className="tile-identity">
-          <span className="persona-name">{participant.display_name}</span>
-          <span className="tile-handle mono">{participant.handle}</span>
+          <span className="persona-name" dir={participant.display_name.startsWith("@") ? "ltr" : "auto"}>{participant.display_name}</span>
+          <span className="tile-handle mono" dir="ltr">{participant.handle}</span>
         </div>
 
         {!participant.is_human && (
@@ -176,6 +194,7 @@ export function ParticipantGrid({
   micActive = false,
   onPinToggle,
   onMentionRole,
+  onToggleMuteParticipant,
 }: Props) {
   if (participants.length === 0) {
     return (
@@ -207,6 +226,7 @@ export function ParticipantGrid({
             isSpotlight: true,
             onPinToggle,
             onMentionRole,
+            onToggleMuteParticipant,
           })}
         </div>
         <div className="meet-filmstrip">
@@ -219,6 +239,7 @@ export function ParticipantGrid({
               micActive,
               onPinToggle,
               onMentionRole,
+              onToggleMuteParticipant,
             }),
           )}
         </div>
@@ -237,6 +258,7 @@ export function ParticipantGrid({
           micActive,
           onPinToggle,
           onMentionRole,
+          onToggleMuteParticipant,
         }),
       )}
     </div>

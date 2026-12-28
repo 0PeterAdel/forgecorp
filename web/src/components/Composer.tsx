@@ -300,7 +300,7 @@ export function Composer({
                   <span className="mention-logo-wrap">
                     <BrandLogo kind="provider" slug={item.providerSlug} name={item.hint} size={15} decorative />
                   </span>
-                  <span className="mention-handle mono">{item.handle}</span>
+                  <span className="mention-handle mono" dir="ltr">{item.handle}</span>
                   <span className="mention-label">{item.label}</span>
                 </button>
               ))}

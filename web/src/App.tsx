@@ -1364,6 +1364,18 @@ export default function App() {
     setPrefill({ text: `@${name} `, seq: Date.now(), append: true });
   }
 
+  function toggleMuteParticipant(name: string, muted: boolean) {
+    setBoardroomParticipants((prev) =>
+      prev.map((item) =>
+        item.name === name ? { ...item, muted, status: muted ? "muted" : "idle" } : item,
+      ),
+    );
+    const ws = boardroomWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: muted ? "mute_participant" : "unmute_participant", persona: name }));
+    }
+  }
+
   /* ----------------------------------------------------------- quick action */
   function quickAction(key: "standup" | "feature" | "diffs" | "fleet") {
     if (key === "diffs") {
@@ -1618,6 +1630,7 @@ export default function App() {
                     onUpdateCoordinator={(prov) => void handleUpdateCoordinator(prov)}
                     onReset={() => void newThread("boardroom", "boardroom")}
                     onMentionRole={mentionRole}
+                    onToggleMuteParticipant={toggleMuteParticipant}
                     onStarter={(prompt) => void handleSend(prompt)}
                   >
                     <Conversation
