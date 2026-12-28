@@ -390,8 +390,8 @@
 .filter-chip:hover { color: var(--text); border-color: rgba(255, 255, 255, 0.22); }
 .filter-chip.active { color: var(--accent-2); border-color: var(--accent-line); background: var(--accent-soft); }
 .filter-count { font-family: var(--mono); font-size: 10px; opacity: 0.82; }
-.installed-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
-.installed-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.installed-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; align-items: stretch; }
+.installed-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; height: 100%; }
 .installed-card.disabled { opacity: 0.7; }
 .installed-card-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .installed-name { font-size: 13px; font-weight: 620; overflow-wrap: anywhere; min-width: 0; }
@@ -465,8 +465,8 @@
   background: rgba(6, 12, 26, 0.42); border: 1px solid rgba(255, 255, 255, 0.08);
 }
 .tool-hit-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.ext-grid, .catalog-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
-.ext-card, .catalog-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ext-grid, .catalog-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; align-items: stretch; }
+.ext-card, .catalog-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; height: 100%; }
 .catalog-card.installed { border-color: rgba(52, 211, 153, 0.24); }
 .catalog-head { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
 .catalog-glyph {
@@ -542,16 +542,17 @@
 .prov-section-head > div { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
 .prov-section-head h2 { display: flex; align-items: center; gap: 6px; font-size: 14.5px; }
 .prov-section-sub { font-size: 11.6px; color: var(--muted); line-height: 1.45; }
-.prov-provider-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px; align-items: start; }
-.prov-card { transition: border-color var(--duration-quick) ease, background var(--duration-quick) ease; }
-.prov-card.expanded { grid-column: 1 / -1; }
-.prov-card-head { flex-wrap: wrap; }
+.prov-provider-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px; align-items: stretch; }
+.prov-card { height: 100%; transition: border-color var(--duration-quick) ease, background var(--duration-quick) ease; }
+.prov-card.expanded { grid-column: 1 / -1; height: auto; }
+.prov-card-head { flex-wrap: wrap; min-height: 46px; }
 .prov-head-actions { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 .prov-add-account-btn { min-height: 28px; height: 28px; padding: 0 8px; font-size: 11px; gap: 4px; white-space: nowrap; }
 .prov-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
 .prov-badge { height: 20px; font-size: 9.6px; padding: 0 7px; }
 .prov-stats .prov-url { flex: 1 1 100%; max-width: 100%; }
 .prov-auth-chip { font-size: 9.8px; }
+.prov-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: auto; padding-top: 2px; }
 .prov-pool-head .prov-rotation { grid-column: auto; }
 .prov-pool-empty-action { display: flex; justify-content: flex-start; }
 .prov-account-rank { font-size: 9.6px; color: var(--dim); }
@@ -610,19 +611,25 @@
 .prov-agents-toolbar-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .prov-reveal-toggle.active { color: var(--accent-2); border-color: var(--accent-line); background: var(--accent-soft); }
 .prov-quickstart { display: flex; flex-direction: column; gap: 8px; }
-.agent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 10px; align-items: start; }
-.agent-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.agent-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.agent-title { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.agent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 10px; align-items: stretch; }
+.agent-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; height: 100%; }
+.agent-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-height: 44px; }
+.agent-title { display: flex; flex-direction: column; justify-content: center; gap: 4px; min-width: 0; min-height: 38px; }
 .agent-title strong { font-size: 13.2px; overflow-wrap: anywhere; }
 .agent-badges { display: flex; flex-wrap: wrap; gap: 4px; }
 .agent-seen .led { animation: live-pulse 1.8s ease-in-out infinite; }
 .agent-docs { flex: 0 0 auto; text-decoration: none; height: 26px; min-height: 26px; padding: 0 8px; font-size: 10.8px; }
 .agent-last-model { overflow-wrap: anywhere; }
+.agent-setup-box { flex: 1 1 auto; display: flex; flex-direction: column; }
+.agent-setup-box .prov-code {
+  flex: 1 1 auto; white-space: pre; overflow-x: auto; overflow-y: auto;
+  max-height: 88px; word-break: normal; overflow-wrap: normal; scrollbar-width: thin;
+}
+.agent-manual { margin-top: auto; flex: 0 0 auto; }
 .agent-manual-fields { display: flex; flex-direction: column; gap: 4px; }
 .agent-manual-row { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
 .agent-manual-key { flex: 0 0 auto; font-size: 9.6px; color: var(--dim); letter-spacing: 0.04em; padding-top: 1px; }
-.agent-manual-val { font-size: 10.3px; color: var(--text-soft); overflow-wrap: anywhere; min-width: 0; }
+.agent-manual-val { font-size: 10.3px; color: var(--text-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .prov-modal-tabs {
   position: relative; display: flex; align-items: center; gap: 3px; padding: 4px; border-radius: 13px;
   background: rgba(255, 255, 255, 0.045); border: 1px solid rgba(255, 255, 255, 0.1);
@@ -969,7 +976,7 @@
   font-variant-numeric: tabular-nums;
   transition: border-color var(--duration-quick) ease, background-color var(--duration-quick) ease, box-shadow var(--duration-quick) ease;
 }
-.catalog-card .catalog-head { flex-wrap: nowrap; align-items: center; gap: 9px; }
+.catalog-card .catalog-head { flex-wrap: nowrap; align-items: center; gap: 9px; min-height: 42px; }
 .catalog-card .catalog-title { flex: 1 1 auto; min-width: 0; gap: 4px; }
 .catalog-card .catalog-title strong {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -1004,12 +1011,17 @@
 .mcp-meta-banner-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.2px; }
 .mcp-meta-chips { display: flex; flex-wrap: wrap; gap: 5px; }
 .connect-agents-grid {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; align-items: stretch;
 }
 .connect-agent-card {
-  display: flex; flex-direction: column; gap: 7px; min-width: 0;
+  display: flex; flex-direction: column; gap: 7px; min-width: 0; height: 100%;
   padding: 10px; border-radius: 13px;
   background: rgba(6, 12, 26, 0.44); border: 1px solid rgba(255, 255, 255, 0.09);
+}
+.connect-agent-card .prov-code-box { flex: 1 1 auto; display: flex; flex-direction: column; }
+.connect-agent-card .prov-code {
+  flex: 1 1 auto; white-space: pre; overflow-x: auto; word-break: normal; overflow-wrap: normal;
+  max-height: 112px; scrollbar-width: thin;
 }
 .connect-agent-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .connect-agent-head .agent-logo { width: 30px; height: 30px; border-radius: 9px; }
@@ -1168,7 +1180,8 @@
   color: rgba(226, 232, 240, 0.84);
   text-shadow: 0 1px 12px rgba(2, 7, 17, 0.7);
 }
-.integrations-view > .int-notice {
+.integrations-view > .int-notice,
+.providers-view > .int-notice {
   position: fixed;
   bottom: 20px;
   inset-inline-start: 50%;
@@ -1180,5 +1193,7 @@
 }
 @media (max-width: 768px) {
   .integrations-view .page-head { flex-wrap: wrap; }
-  .integrations-view > .int-notice { bottom: 76px; }
+  .integrations-view > .int-notice,
+  .providers-view > .int-notice { bottom: 76px; }
+  .prov-card, .agent-card, .installed-card, .catalog-card, .ext-card, .connect-agent-card { height: auto; }
 }

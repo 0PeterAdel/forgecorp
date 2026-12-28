@@ -202,7 +202,6 @@ function ProviderCard({
         <div className="prov-title">
           <div className="prov-name-row">
             <h2>{entry.name}</h2>
-            <span className="led tiny-led" aria-hidden="true" />
             <span className={`led tiny-led ${statusLed(status)}`} aria-hidden="true" />
             <span className="prov-status">{statusLabel(status)}</span>
           </div>

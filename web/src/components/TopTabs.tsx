@@ -72,10 +72,10 @@ export function TopTabs({
         <Plus size={17} strokeWidth={1.9} />
       </button>
       <span className="topbar-sep" aria-hidden="true" />
-      <div className="workspace-badge" title="Active workspace">
+      <div className="workspace-badge" title={workspaceLabel ? `${workspaceLabel} (${profile})` : profile}>
         <span className="workspace-mark" aria-hidden="true" />
-        <span className="workspace-label">{workspaceLabel}</span>
-        <span className="workspace-profile">{profile}</span>
+        {workspaceLabel && <span className="workspace-label">{workspaceLabel}</span>}
+        {profile && <span className="workspace-profile">{profile}</span>}
       </div>
       <button
         type="button"

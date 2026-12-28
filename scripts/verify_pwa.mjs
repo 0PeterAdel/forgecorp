@@ -163,6 +163,67 @@ async function measureJitter(page, selectors) {
   return { ok: items.every((item) => item.ok), maxDelta, items };
 }
 
+async function checkRowHeights(page, selector, tolerance = 1) {
+  return page.evaluate(({ sel, tol }) => {
+    const cards = [...document.querySelectorAll(sel)].filter((el) => {
+      if (el.classList.contains("expanded")) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+    const rows = new Map();
+    for (const el of cards) {
+      const r = el.getBoundingClientRect();
+      const rowKey = Math.round(r.top / 8);
+      if (!rows.has(rowKey)) rows.set(rowKey, []);
+      rows.get(rowKey).push(r.height);
+    }
+    const mismatched = [];
+    let maxDiff = 0;
+    let multiCardRows = 0;
+    for (const [rowKey, heights] of rows.entries()) {
+      if (heights.length < 2) continue;
+      multiCardRows += 1;
+      const diff = Math.round((Math.max(...heights) - Math.min(...heights)) * 100) / 100;
+      if (diff > maxDiff) maxDiff = diff;
+      if (diff > tol) mismatched.push({ rowKey, count: heights.length, min: Math.min(...heights), max: Math.max(...heights), diff });
+    }
+    return { ok: mismatched.length === 0 && maxDiff <= tol, cards: cards.length, multiCardRows, maxDiff, mismatched };
+  }, { sel: selector, tol: tolerance });
+}
+
+async function checkTopbarOverlap(page) {
+  return page.evaluate(() => {
+    const bar = document.querySelector(".topbar");
+    const tabScroll = document.querySelector(".topbar .tab-scroll");
+    const newBtn = document.querySelector('.topbar button[aria-label="New thread"]');
+    const badge = document.querySelector(".topbar .workspace-badge");
+    const toggle = document.querySelector(".topbar .drawer-toggle");
+    if (!bar || !tabScroll || !newBtn || !badge || !toggle) {
+      return { ok: false, reason: "missing topbar elements" };
+    }
+    const br = bar.getBoundingClientRect();
+    const sr = tabScroll.getBoundingClientRect();
+    const nr = newBtn.getBoundingClientRect();
+    const wr = badge.getBoundingClientRect();
+    const tr = toggle.getBoundingClientRect();
+    const childOverflow = [...badge.querySelectorAll(".workspace-label, .workspace-profile")].some(
+      (el) => el.getBoundingClientRect().right > wr.right + 1,
+    );
+    const tabHitsNew = sr.right > nr.left + 1;
+    const badgeHitsToggle = wr.right > tr.left - 1;
+    const toggleOverflow = tr.right > br.right + 1;
+    const gapBadgeToggle = Math.round((tr.left - wr.right) * 100) / 100;
+    return {
+      ok: !tabHitsNew && !badgeHitsToggle && !childOverflow && !toggleOverflow,
+      tabHitsNew,
+      badgeHitsToggle,
+      childOverflow,
+      toggleOverflow,
+      gapBadgeToggle,
+    };
+  });
+}
+
 try {
   /* ------------------------------------------------------------ desktop */
   const desktopContext = await browser.newContext({
@@ -1124,6 +1185,34 @@ try {
   const jitterOk = Object.values(jitter).every((page) => page.ok === true && page.maxDelta === 0);
   report.desktop.jitter = jitter;
 
+  // Equal row-height & top-bar overlap checks (1440x900 + 1280x800).
+  const topbar = {};
+  const rowHeights = {};
+  topbar.home1440 = await checkTopbarOverlap(desktop);
+  await desktop.locator('.desktop-rail .rail-btn[aria-label="Providers"]').click();
+  await desktop.waitForSelector('.prov-card', { timeout: 10000 });
+  topbar.providers1440 = await checkTopbarOverlap(desktop);
+  rowHeights.providersSearch = await checkRowHeights(desktop, '.providers-view [data-provider-section="search"] .prov-card');
+  rowHeights.providersModels = await checkRowHeights(desktop, '.providers-view [data-provider-section="models"] .prov-card');
+  await desktop.locator('.prov-tab[data-tab="agents"]').click();
+  await desktop.waitForSelector('.agent-card', { timeout: 10000 });
+  rowHeights.agents = await checkRowHeights(desktop, '.agent-card');
+  await desktop.locator('.desktop-rail .rail-btn[aria-label="Integrations"]').click();
+  await desktop.waitForSelector('.installed-card', { timeout: 10000 });
+  topbar.integrations1440 = await checkTopbarOverlap(desktop);
+  rowHeights.integrationsInstalled = await checkRowHeights(desktop, '.installed-card');
+  await desktop.locator('.int-tab[data-tab="hub"]').click();
+  await desktop.waitForSelector('.catalog-card', { timeout: 10000 });
+  rowHeights.integrationsHub = await checkRowHeights(desktop, '.catalog-card');
+  await desktop.setViewportSize({ width: 1280, height: 800 });
+  await desktop.waitForTimeout(300);
+  topbar.integrations1280 = await checkTopbarOverlap(desktop);
+  await desktop.setViewportSize({ width: 1440, height: 900 });
+  const rowHeightsOk = Object.values(rowHeights).every((entry) => entry.ok === true);
+  const topbarOverlapOk = Object.values(topbar).every((entry) => entry.ok === true);
+  report.desktop.rowHeights = rowHeights;
+  report.desktop.topbar = topbar;
+
   report.desktop.providers = {
     base: providersBase,
     addKeyModal: addKeyModalBase,
@@ -1765,6 +1854,8 @@ try {
     && desktopBoardroomOk
     && providersOk
     && jitterOk
+    && rowHeightsOk
+    && topbarOverlapOk
     && integrationsOk
     && mobileOk
     && mobileViewsOk
@@ -1778,6 +1869,8 @@ try {
     desktopBoardroomOk,
     providersOk,
     jitterOk,
+    rowHeightsOk,
+    topbarOverlapOk,
     integrationsOk,
     mobileOk,
     mobileViewsOk,

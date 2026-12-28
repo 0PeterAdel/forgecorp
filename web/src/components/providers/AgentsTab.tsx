@@ -275,7 +275,7 @@ export function AgentsTab({
             {agent.last_model && (
               <p className="muted tiny mono agent-last-model">last model · {agent.last_model}</p>
             )}
-            <CodeBlock text={agent.setup_command} label="Automatic setup" compact />
+            <CodeBlock text={agent.setup_command} label="Automatic setup" compact className="agent-setup-box" />
             <div className="prov-code-box compact agent-manual">
               <div className="prov-code-head">
                 <span className="eyebrow">Manual connection</span>
@@ -284,11 +284,11 @@ export function AgentsTab({
               <div className="agent-manual-fields">
                 <div className="agent-manual-row">
                   <span className="mono agent-manual-key">BASE_URL</span>
-                  <span className="mono agent-manual-val">{agent.manual_fields.BASE_URL}</span>
+                  <span className="mono agent-manual-val" title={agent.manual_fields.BASE_URL}>{agent.manual_fields.BASE_URL}</span>
                 </div>
                 <div className="agent-manual-row">
                   <span className="mono agent-manual-key">API_KEY</span>
-                  <span className="mono agent-manual-val">{agent.manual_fields.API_KEY}</span>
+                  <span className="mono agent-manual-val" title={agent.manual_fields.API_KEY}>{agent.manual_fields.API_KEY}</span>
                 </div>
               </div>
             </div>
