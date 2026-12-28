@@ -27,6 +27,14 @@ from forgecorp import __version__
 from forgecorp.cli import detect_tools, probe_freellmapi
 from forgecorp.core.db import Database, Task, iso, parse_iso, utcnow
 from forgecorp.core.secrets import SecretBox, mask_secret
+from forgecorp.employees import (
+    DEPARTMENTS as EMPLOYEE_DEPARTMENTS,
+    ROLE_PACKS as EMPLOYEE_ROLE_PACKS,
+    BudgetExceededError,
+    evaluate_employee_budget,
+    get_role_pack,
+    seed_default_employees,
+)
 from forgecorp.env import load_dotenv
 from forgecorp.integrations import catalog as integration_catalog
 from forgecorp.integrations import catalog_sync, executor as integration_executor, mcp_gateway
@@ -127,6 +135,58 @@ class ExternalBridgeRequest(BaseModel):
     title: str | None = None
     messages: list[dict[str, Any]] = Field(default_factory=list)
     decisions: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class EmployeeCreateRequest(BaseModel):
+    pack_id: str | None = None
+    slug: str | None = None
+    name: str | None = None
+    title: str | None = None
+    department: str | None = None
+    reports_to_id: str | None = None
+    status: str = "active"
+    provider_slug: str | None = None
+    model_id: str | None = None
+    soul_md: str | None = None
+    heartbeat_md: str | None = None
+    heartbeat_cadence: str | None = None
+    monthly_budget_usd: float | None = None
+    monthly_token_cap: int | None = None
+    assigned_skills: list[str] = Field(default_factory=list)
+    tool_permissions: dict[str, str] = Field(default_factory=dict)
+
+
+class EmployeePatchRequest(BaseModel):
+    slug: str | None = None
+    name: str | None = None
+    title: str | None = None
+    department: str | None = None
+    reports_to_id: str | None = None
+    status: str | None = None
+    provider_slug: str | None = None
+    model_id: str | None = None
+    soul_md: str | None = None
+    heartbeat_md: str | None = None
+    heartbeat_cadence: str | None = None
+    monthly_budget_usd: float | None = None
+    monthly_token_cap: int | None = None
+    assigned_skills: list[str] | None = None
+    tool_permissions: dict[str, str] | None = None
+
+
+class CompanyBudgetPatchRequest(BaseModel):
+    monthly_cap_usd: float | None = None
+    monthly_token_cap: int | None = None
+    hard_stop_enabled: StrictBool | None = None
+
+
+class EmployeeCheckoutRequest(BaseModel):
+    task_id: str
+    lease_seconds: int = 1800
+
+
+class EmployeeSteerRequest(BaseModel):
+    instruction: str
 
 
 class ChatRequest(BaseModel):
@@ -501,6 +561,10 @@ def create_app(
     try:
         integration_catalog.ensure_seeded(database)
     except Exception:  # noqa: BLE001 - bundled catalog seeding must never block startup
+        pass
+    try:
+        seed_default_employees(database)
+    except Exception:  # noqa: BLE001 - employee seeding must never block startup
         pass
 
     def _router_settings() -> dict[str, Any]:
@@ -1350,36 +1414,88 @@ def create_app(
                 "muted": False,
             }
         ]
-        for role_name, cfg in registry.roles.items():
-            runtime: dict[str, Any] = {
-                "provider_slug": "freellmapi",
-                "provider_name": "ORX Gateway",
-                "model_id": cfg.ladder[0].model if cfg.ladder else "auto:coding-tested",
-                "latency_ms": 0,
-            }
-            if capability_router is not None and hasattr(capability_router, "resolve_role_runtime"):
-                try:
-                    runtime = capability_router.resolve_role_runtime(role_name)
-                except Exception:  # noqa: BLE001
-                    pass
-            role_status = states.get(role_name, "idle")
-            if role_name in muted:
-                role_status = "muted"
-            participants.append({
-                "id": role_name,
-                "name": role_name,
-                "display_name": cfg.display_name,
-                "handle": f"@{role_name}",
-                "role": cfg.persona,
-                "is_human": False,
-                "status": role_status,
-                "provider_slug": runtime.get("provider_slug") or "freellmapi",
-                "provider_name": runtime.get("provider_name") or "ORX Gateway",
-                "model_id": runtime.get("model_id") or "",
-                "latency_ms": int(runtime.get("latency_ms") or 0),
-                "routed_via": str(last_route.get("routed_via") or "") if role_name in (last_route.get("speakers") or []) else "",
-                "muted": role_name in muted,
-            })
+        emp_rows = database.list_employees()
+        if emp_rows:
+            core_order = list(registry.roles.keys())
+
+            def _emp_sort_key(item: dict[str, Any]) -> tuple[int, str]:
+                s = item["slug"]
+                if s in core_order:
+                    return (core_order.index(s), s)
+                return (len(core_order) + 1, item.get("created_at") or s)
+
+            for emp in sorted(emp_rows, key=_emp_sort_key):
+                if emp.get("status") in {"paused", "budget_capped"}:
+                    continue
+                role_name = emp["slug"]
+                runtime: dict[str, Any] = {
+                    "provider_slug": emp.get("provider_slug") or "freellmapi",
+                    "provider_name": (provider_catalog.catalog_entry(emp.get("provider_slug") or "freellmapi") or {}).get("name") or "ORX Gateway",
+                    "model_id": emp.get("model_id") or "auto:coding-tested",
+                    "latency_ms": 0,
+                }
+                if capability_router is not None and hasattr(capability_router, "resolve_role_runtime") and role_name in registry.roles:
+                    try:
+                        live_rt = capability_router.resolve_role_runtime(role_name)
+                        if not emp.get("provider_slug") or emp.get("provider_slug") == "freellmapi":
+                            runtime = live_rt
+                        else:
+                            runtime["latency_ms"] = int(live_rt.get("latency_ms") or 0)
+                    except Exception:  # noqa: BLE001
+                        pass
+                role_status = states.get(role_name, "idle")
+                if emp.get("status") == "working" and role_status == "idle":
+                    role_status = "thinking"
+                if role_name in muted:
+                    role_status = "muted"
+                disp = emp["name"] if emp["name"].startswith("@") else f"@{emp['name']}"
+                participants.append({
+                    "id": role_name,
+                    "employee_id": emp["id"],
+                    "name": role_name,
+                    "display_name": disp,
+                    "handle": f"@{role_name}",
+                    "role": emp["title"],
+                    "is_human": False,
+                    "status": role_status,
+                    "provider_slug": runtime.get("provider_slug") or "freellmapi",
+                    "provider_name": runtime.get("provider_name") or "ORX Gateway",
+                    "model_id": runtime.get("model_id") or emp.get("model_id") or "",
+                    "latency_ms": int(runtime.get("latency_ms") or 0),
+                    "routed_via": str(last_route.get("routed_via") or "") if role_name in (last_route.get("speakers") or []) else "",
+                    "muted": role_name in muted,
+                })
+        else:
+            for role_name, cfg in registry.roles.items():
+                runtime = {
+                    "provider_slug": "freellmapi",
+                    "provider_name": "ORX Gateway",
+                    "model_id": cfg.ladder[0].model if cfg.ladder else "auto:coding-tested",
+                    "latency_ms": 0,
+                }
+                if capability_router is not None and hasattr(capability_router, "resolve_role_runtime"):
+                    try:
+                        runtime = capability_router.resolve_role_runtime(role_name)
+                    except Exception:  # noqa: BLE001
+                        pass
+                role_status = states.get(role_name, "idle")
+                if role_name in muted:
+                    role_status = "muted"
+                participants.append({
+                    "id": role_name,
+                    "name": role_name,
+                    "display_name": cfg.display_name,
+                    "handle": f"@{role_name}",
+                    "role": cfg.persona,
+                    "is_human": False,
+                    "status": role_status,
+                    "provider_slug": runtime.get("provider_slug") or "freellmapi",
+                    "provider_name": runtime.get("provider_name") or "ORX Gateway",
+                    "model_id": runtime.get("model_id") or "",
+                    "latency_ms": int(runtime.get("latency_ms") or 0),
+                    "routed_via": str(last_route.get("routed_via") or "") if role_name in (last_route.get("speakers") or []) else "",
+                    "muted": role_name in muted,
+                })
         coord_runtime: dict[str, Any] = {"provider_slug": "freellmapi", "provider_name": "ORX Gateway", "model_id": "", "latency_ms": 0}
         if capability_router is not None and hasattr(capability_router, "resolve_role_runtime"):
             try:
@@ -1676,6 +1792,394 @@ def create_app(
             },
         }
 
+    # ---------------------------------------------------- AI Employees Hub (v6)
+    _VALID_TOOL_PERMS = {"allow", "ask", "prohibit"}
+    _VALID_EMP_STATUSES = {"active", "working", "idle", "paused", "budget_capped"}
+    _VALID_CADENCES = {"on_demand", "15m", "hourly", "daily"}
+
+    def _validate_tool_perms(perms: dict[str, str] | None) -> dict[str, str]:
+        cleaned: dict[str, str] = {}
+        for key, value in (perms or {}).items():
+            k = str(key).strip()
+            v = str(value).strip().lower()
+            if not k:
+                continue
+            if v not in _VALID_TOOL_PERMS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid tool permission '{value}' for '{k}'. Must be one of: allow, ask, prohibit.",
+                )
+            cleaned[k] = v
+        return cleaned
+
+    def _normalize_emp_slug(raw: str) -> str:
+        slug = re.sub(r"[^a-z0-9_-]+", "-", str(raw or "").strip().lstrip("@").lower()).strip("-_")
+        if not slug:
+            raise HTTPException(status_code=400, detail="Employee @handle slug is required.")
+        return slug[:40]
+
+    def _enrich_employee(
+        emp: dict[str, Any],
+        *,
+        company_budget: dict[str, Any] | None = None,
+        company_spend: tuple[float, int] | None = None,
+    ) -> dict[str, Any]:
+        budget_state = evaluate_employee_budget(
+            database, emp, company_budget=company_budget, company_spend=company_spend
+        )
+        prov_slug = emp.get("provider_slug") or "freellmapi"
+        prov_info = provider_catalog.catalog_entry(prov_slug)
+        active_task = None
+        if emp.get("active_task_id"):
+            try:
+                active_task = task_to_dict(database.get_task(emp["active_task_id"]))
+            except KeyError:
+                active_task = None
+        return {
+            **emp,
+            "provider_name": (prov_info or {}).get("name") or prov_slug,
+            "utilization_pct": budget_state["utilization_pct"],
+            "usd_pct": budget_state["usd_pct"],
+            "token_pct": budget_state["token_pct"],
+            "hard_stopped": budget_state["hard_stopped"],
+            "hard_stop_scope": budget_state["hard_stop_scope"],
+            "active_task": active_task,
+        }
+
+    def _company_budget_payload() -> dict[str, Any]:
+        comp = database.get_company_budget()
+        spent_usd, used_tok = database.sum_company_spend_mtd()
+        cap_usd = float(comp.get("monthly_cap_usd") or 0.0)
+        cap_tok = int(comp.get("monthly_token_cap") or 0)
+        usd_pct = (spent_usd / cap_usd * 100.0) if cap_usd > 0 else 0.0
+        tok_pct = (used_tok / cap_tok * 100.0) if cap_tok > 0 else 0.0
+        util_pct = round(max(usd_pct, tok_pct), 2)
+        if util_pct >= 100.0:
+            alert = "100"
+        elif util_pct >= 90.0:
+            alert = "90"
+        elif util_pct >= 75.0:
+            alert = "75"
+        elif util_pct >= 50.0:
+            alert = "50"
+        else:
+            alert = "ok"
+        return {
+            **comp,
+            "spent_usd_mtd": round(spent_usd, 6),
+            "tokens_used_mtd": used_tok,
+            "utilization_pct": util_pct,
+            "usd_pct": round(usd_pct, 2),
+            "token_pct": round(tok_pct, 2),
+            "alert_level": alert,
+        }
+
+    def _installed_skill_names() -> list[str]:
+        names: list[str] = []
+        try:
+            for item in skills_store.list_skills(skills_root, skills_lock_path):
+                name = str(item.get("name") or item.get("id") or "").strip()
+                if name and name not in names:
+                    names.append(name)
+        except Exception:  # noqa: BLE001
+            pass
+        for builtin in BUILT_IN_SKILLS:
+            if builtin["name"] not in names:
+                names.append(builtin["name"])
+        return names
+
+    def _connected_app_scopes() -> list[dict[str, str]]:
+        scopes: list[dict[str, str]] = [
+            {"slug": "builtin:filesystem", "name": "Workspace Files", "kind": "builtin"},
+            {"slug": "builtin:shell", "name": "Shell & Verification", "kind": "builtin"},
+            {"slug": "builtin:git", "name": "Git & Worktrees", "kind": "builtin"},
+            {"slug": "builtin:web", "name": "Web & Search", "kind": "builtin"},
+        ]
+        try:
+            for conn in database.list_connections():
+                if conn.get("enabled"):
+                    scopes.append({
+                        "slug": conn["slug"],
+                        "name": conn.get("name") or conn["slug"],
+                        "kind": conn.get("kind") or "mcp_stdio",
+                    })
+        except Exception:  # noqa: BLE001
+            pass
+        return scopes
+
+    @app.get("/api/employees")
+    async def list_employees_api() -> dict[str, Any]:
+        seed_default_employees(database)
+        comp = database.get_company_budget()
+        comp_spend = database.sum_company_spend_mtd()
+        raw_rows = database.list_employees()
+        employees = [_enrich_employee(row, company_budget=comp, company_spend=comp_spend) for row in raw_rows]
+        edges = [
+            {"source": emp["reports_to_id"] or "founder", "target": emp["id"]}
+            for emp in employees
+        ]
+        dept_counts: dict[str, int] = {dept: 0 for dept in EMPLOYEE_DEPARTMENTS}
+        for emp in employees:
+            dept_counts[emp["department"]] = dept_counts.get(emp["department"], 0) + 1
+        summary = {
+            "total": len(employees),
+            "active": sum(1 for e in employees if e["status"] == "active"),
+            "working": sum(1 for e in employees if e["status"] == "working"),
+            "idle": sum(1 for e in employees if e["status"] == "idle"),
+            "paused": sum(1 for e in employees if e["status"] == "paused"),
+            "budget_capped": sum(1 for e in employees if e["status"] == "budget_capped"),
+        }
+        return {
+            "employees": employees,
+            "edges": edges,
+            "company_budget": _company_budget_payload(),
+            "summary": summary,
+            "departments": list(EMPLOYEE_DEPARTMENTS),
+            "department_counts": dept_counts,
+            "installed_skills": _installed_skill_names(),
+            "connected_apps": _connected_app_scopes(),
+        }
+
+    @app.get("/api/employees/role-packs")
+    async def list_employee_role_packs() -> dict[str, Any]:
+        return {
+            "packs": EMPLOYEE_ROLE_PACKS,
+            "departments": list(EMPLOYEE_DEPARTMENTS),
+        }
+
+    @app.patch("/api/employees/company-budget")
+    async def patch_company_budget(payload: CompanyBudgetPatchRequest) -> dict[str, Any]:
+        updated = database.update_company_budget(
+            monthly_cap_usd=payload.monthly_cap_usd,
+            monthly_token_cap=payload.monthly_token_cap,
+            hard_stop_enabled=payload.hard_stop_enabled,
+        )
+        comp_spend = database.sum_company_spend_mtd()
+        for emp in database.list_employees():
+            state = evaluate_employee_budget(database, emp, company_budget=updated, company_spend=comp_spend)
+            patch: dict[str, Any] = {}
+            if state["alert_level"] != emp["budget_alert_level"]:
+                patch["budget_alert_level"] = state["alert_level"]
+            if emp["status"] == "budget_capped" and not state["hard_stopped"] and state["utilization_pct"] < 100.0:
+                patch["status"] = "active"
+            if patch:
+                database.update_employee(emp["id"], **patch)
+        database.audit("company.budget_updated", actor="human", target="company_budget", detail=updated)
+        return {"company_budget": _company_budget_payload()}
+
+    @app.post("/api/employees", status_code=201)
+    async def create_employee_api(payload: EmployeeCreateRequest) -> dict[str, Any]:
+        pack = get_role_pack(payload.pack_id) if payload.pack_id else None
+        if payload.pack_id and pack is None:
+            raise HTTPException(status_code=404, detail=f"Role pack not found: {payload.pack_id}")
+
+        raw_slug = payload.slug or (pack["slug"] if pack else payload.name or "")
+        slug = _normalize_emp_slug(raw_slug)
+        if database.get_employee_by_slug(slug) is not None:
+            raise HTTPException(status_code=409, detail=f"Employee handle @{slug} already exists.")
+
+        name = (payload.name or (pack["name"] if pack else slug.title())).strip()
+        title = (payload.title or (pack["title"] if pack else name)).strip()
+        department = (payload.department or (pack["department"] if pack else "Engineering")).strip()
+        if department not in EMPLOYEE_DEPARTMENTS:
+            raise HTTPException(status_code=400, detail=f"Invalid department: {department}")
+        cadence = (payload.heartbeat_cadence or (pack["heartbeat_cadence"] if pack else "on_demand")).strip()
+        if cadence not in _VALID_CADENCES:
+            raise HTTPException(status_code=400, detail=f"Invalid heartbeat cadence: {cadence}")
+        status = (payload.status or "active").strip()
+        if status not in _VALID_EMP_STATUSES:
+            raise HTTPException(status_code=400, detail=f"Invalid status: {status}")
+
+        perms = _validate_tool_perms(payload.tool_permissions)
+        reports_to = payload.reports_to_id
+        if reports_to is None and pack is not None and slug != "cto":
+            cto_emp = database.get_employee_by_slug("cto")
+            reports_to = cto_emp["id"] if cto_emp is not None else None
+
+        employee_id = f"emp-{slug}-{uuid.uuid4().hex[:6]}"
+        try:
+            created = database.create_employee(
+                employee_id=employee_id,
+                slug=slug,
+                name=name,
+                title=title,
+                department=department,
+                reports_to_id=reports_to or None,
+                status=status,
+                provider_slug=(payload.provider_slug or (pack["provider_slug"] if pack else "freellmapi")).strip(),
+                model_id=(payload.model_id or (pack["model_id"] if pack else "auto:coding-tested")).strip(),
+                soul_md=payload.soul_md if payload.soul_md is not None else (pack["soul_md"] if pack else ""),
+                heartbeat_md=payload.heartbeat_md if payload.heartbeat_md is not None else (pack["heartbeat_md"] if pack else ""),
+                heartbeat_cadence=cadence,
+                monthly_budget_usd=payload.monthly_budget_usd if payload.monthly_budget_usd is not None else (pack["monthly_budget_usd"] if pack else 0.0),
+                monthly_token_cap=payload.monthly_token_cap if payload.monthly_token_cap is not None else (pack["monthly_token_cap"] if pack else 0),
+                assigned_skills=list(payload.assigned_skills or []),
+                tool_permissions=perms,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        database.audit("employee.hired", actor="human", target=created["id"], detail={"slug": created["slug"], "pack_id": payload.pack_id})
+        await manager.broadcast({"type": "employees.updated", "employee_id": created["id"]})
+        return {"employee": _enrich_employee(created)}
+
+    @app.get("/api/employees/{employee_id}")
+    async def get_employee_api(employee_id: str) -> dict[str, Any]:
+        emp = database.get_employee(employee_id) or database.get_employee_by_slug(employee_id)
+        if emp is None:
+            raise HTTPException(status_code=404, detail=f"Employee not found: {employee_id}")
+        enriched = _enrich_employee(emp)
+        return {
+            "employee": enriched,
+            "spend_events": database.list_employee_spend_events(emp["id"], limit=40),
+            "active_task": enriched.get("active_task"),
+        }
+
+    @app.patch("/api/employees/{employee_id}")
+    async def patch_employee_api(employee_id: str, payload: EmployeePatchRequest) -> dict[str, Any]:
+        existing = database.get_employee(employee_id) or database.get_employee_by_slug(employee_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail=f"Employee not found: {employee_id}")
+        fields = payload.model_dump(exclude_unset=True)
+        if "slug" in fields and fields["slug"] is not None:
+            norm = _normalize_emp_slug(fields["slug"])
+            collision = database.get_employee_by_slug(norm)
+            if collision is not None and collision["id"] != existing["id"]:
+                raise HTTPException(status_code=409, detail=f"Employee handle @{norm} already exists.")
+            fields["slug"] = norm
+        if "department" in fields and fields["department"] is not None:
+            if fields["department"] not in EMPLOYEE_DEPARTMENTS:
+                raise HTTPException(status_code=400, detail=f"Invalid department: {fields['department']}")
+        if "heartbeat_cadence" in fields and fields["heartbeat_cadence"] is not None:
+            if fields["heartbeat_cadence"] not in _VALID_CADENCES:
+                raise HTTPException(status_code=400, detail=f"Invalid heartbeat cadence: {fields['heartbeat_cadence']}")
+        if "status" in fields and fields["status"] is not None:
+            if fields["status"] not in _VALID_EMP_STATUSES:
+                raise HTTPException(status_code=400, detail=f"Invalid status: {fields['status']}")
+        if "tool_permissions" in fields and fields["tool_permissions"] is not None:
+            fields["tool_permissions"] = _validate_tool_perms(fields["tool_permissions"])
+        try:
+            updated = database.update_employee(existing["id"], **fields)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        assert updated is not None
+        # Recompute guardrail alert level and auto-resume if cap was raised below 100%.
+        budget_state = evaluate_employee_budget(database, updated)
+        reconcile: dict[str, Any] = {}
+        if budget_state["alert_level"] != updated["budget_alert_level"]:
+            reconcile["budget_alert_level"] = budget_state["alert_level"]
+        if (
+            updated["status"] == "budget_capped"
+            and "status" not in fields
+            and budget_state["utilization_pct"] < 100.0
+            and not budget_state["hard_stopped"]
+        ):
+            reconcile["status"] = "active"
+        if reconcile:
+            updated = database.update_employee(updated["id"], **reconcile) or updated
+        database.audit("employee.updated", actor="human", target=updated["id"], detail={"fields": sorted(fields.keys())})
+        await manager.broadcast({"type": "employees.updated", "employee_id": updated["id"]})
+        return {"employee": _enrich_employee(updated)}
+
+    @app.delete("/api/employees/{employee_id}")
+    async def delete_employee_api(employee_id: str) -> dict[str, Any]:
+        existing = database.get_employee(employee_id) or database.get_employee_by_slug(employee_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail=f"Employee not found: {employee_id}")
+        deleted = database.delete_employee(existing["id"])
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Employee not found: {employee_id}")
+        database.audit("employee.archived", actor="human", target=existing["id"], detail={"slug": existing["slug"]})
+        await manager.broadcast({"type": "employees.updated", "employee_id": existing["id"]})
+        return {"deleted": True, "id": existing["id"], "slug": existing["slug"]}
+
+    @app.post("/api/employees/{employee_id}/checkout-task")
+    async def checkout_employee_task_api(employee_id: str, payload: EmployeeCheckoutRequest) -> dict[str, Any]:
+        emp = database.get_employee(employee_id) or database.get_employee_by_slug(employee_id)
+        if emp is None:
+            raise HTTPException(status_code=404, detail=f"Employee not found: {employee_id}")
+        ok, reason, task_dict = database.checkout_task_for_employee(
+            emp["id"], payload.task_id, lease_seconds=payload.lease_seconds
+        )
+        if not ok:
+            if reason == "not_found":
+                raise HTTPException(status_code=404, detail=f"Task not found: {payload.task_id}")
+            if reason == "employee_inactive":
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Employee @{emp['slug']} is {emp['status']} and cannot claim tasks.",
+                )
+            raise HTTPException(
+                status_code=409,
+                detail=f"Task {payload.task_id} is already checked out or ineligible.",
+            )
+        refreshed = database.get_employee(emp["id"])
+        assert refreshed is not None
+        database.audit("employee.task_checked_out", actor=emp["slug"], target=payload.task_id)
+        return {"checked_out": True, "employee": _enrich_employee(refreshed), "task": task_dict}
+
+    @app.post("/api/employees/{employee_id}/heartbeat")
+    async def trigger_employee_heartbeat(employee_id: str) -> dict[str, Any]:
+        emp = database.get_employee(employee_id) or database.get_employee_by_slug(employee_id)
+        if emp is None:
+            raise HTTPException(status_code=404, detail=f"Employee not found: {employee_id}")
+        checked_at = iso(utcnow())
+        updated = database.update_employee(emp["id"], last_heartbeat_at=checked_at) or emp
+        ready = [
+            {"id": t.id, "title": t.title, "role": t.role, "status": t.status}
+            for t in database.ready_tasks()
+            if t.role == emp["slug"] or emp["department"] == "Executive"
+        ][:8]
+        checklist = [
+            line.strip().lstrip("-* ").replace("[ ]", "").replace("[x]", "").strip()
+            for line in (emp.get("heartbeat_md") or "").splitlines()
+            if line.strip().startswith(("-", "*"))
+        ]
+        budget_state = evaluate_employee_budget(database, updated)
+        summary = (
+            f"@{emp['slug']} heartbeat ok — {len(ready)} ready task(s), "
+            f"{len(checklist)} checklist item(s), budget {budget_state['utilization_pct']:.1f}% ({budget_state['alert_level']})."
+        )
+        database.audit(
+            "employee.heartbeat",
+            actor=emp["slug"],
+            target=emp["id"],
+            detail={"ready_tasks": len(ready), "checklist": len(checklist), "alert_level": budget_state["alert_level"]},
+        )
+        return {
+            "ok": True,
+            "employee": _enrich_employee(updated),
+            "checked_at": checked_at,
+            "ready_tasks": ready,
+            "checklist_items": checklist,
+            "budget_status": budget_state,
+            "summary": summary,
+        }
+
+    @app.post("/api/employees/{employee_id}/steer")
+    async def steer_employee_api(employee_id: str, payload: EmployeeSteerRequest) -> dict[str, Any]:
+        emp = database.get_employee(employee_id) or database.get_employee_by_slug(employee_id)
+        if emp is None:
+            raise HTTPException(status_code=404, detail=f"Employee not found: {employee_id}")
+        instruction = payload.instruction.strip()
+        if not instruction:
+            raise HTTPException(status_code=400, detail="Steering instruction must not be empty.")
+        mail_id = database.send_mail(
+            sender="human",
+            recipient=emp["slug"],
+            subject="Direct Steering",
+            body=instruction,
+            task_id=emp.get("active_task_id"),
+        )
+        database.audit("employee.steered", actor="human", target=emp["slug"], detail={"mail_id": mail_id})
+        return {
+            "ok": True,
+            "employee_id": emp["id"],
+            "slug": emp["slug"],
+            "mail_id": mail_id,
+            "instruction": instruction,
+            "created_at": iso(utcnow()),
+        }
+
     @app.get("/api/fleet")
     async def fleet(refresh: bool = False) -> dict[str, Any]:
         return await _fleet_payload(refresh=refresh)
@@ -1738,6 +2242,8 @@ def create_app(
                     used_harness = result.entry.harness
                 else:
                     error = "empty model response"
+            except BudgetExceededError as exc:
+                raise HTTPException(status_code=402, detail=str(exc)) from exc
             except Exception as exc:  # noqa: BLE001 - chat always returns a visible reply
                 error = f"{type(exc).__name__}: {exc}"[:240]
         else:

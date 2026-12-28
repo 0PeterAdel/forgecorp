@@ -28,6 +28,7 @@ import yaml
 
 from forgecorp.core.db import Database, iso, parse_iso, utcnow
 from forgecorp.core.secrets import SecretBox
+from forgecorp.employees.budget import check_spend_guardrails, record_llm_spend
 from forgecorp.routing import provider_catalog
 from forgecorp.routing.schema_norm import normalize_tools, truncate_tool_output
 from forgecorp.routing.secret_proxy import SecretProxy, SecretVault
@@ -1012,6 +1013,7 @@ class CapabilityRouter:
         **extra: Any,
     ) -> RouterResult:
         """Run one completion on an explicit model/harness chosen by the user."""
+        check_spend_guardrails(self.db, role_name)
         now = self._now()
         role = self.role(role_name)
         harness_name = harness or role.preferred_harness or "opencode"
@@ -1054,6 +1056,17 @@ class CapabilityRouter:
         if 200 <= response.status_code < 400:
             self._sticky[role_name] = entry.channel_key
             self._record_role_runtime(role_name, entry, latency_ms)
+            content_out = extract_content(response.body)
+            usage = response.body.get("usage") if isinstance(response.body, dict) else None
+            pt = int((usage or {}).get("prompt_tokens") or 0)
+            ct = int((usage or {}).get("completion_tokens") or 0)
+            if pt == 0 and ct == 0:
+                pt = max(1, sum(len(str(m.get("content") or "")) for m in prepared) // 4)
+                ct = max(0, len(content_out) // 4)
+            try:
+                record_llm_spend(self.db, role_name, provider_slug=entry.provider, model_id=entry.model, prompt_tokens=pt, completion_tokens=ct)
+            except Exception:  # noqa: BLE001 - accounting never breaks a completed call
+                pass
             self.db.audit(
                 "router.success",
                 actor=role_name,
@@ -1064,7 +1077,7 @@ class CapabilityRouter:
                 role=role_name,
                 entry=entry,
                 response=response,
-                content=extract_content(response.body),
+                content=content_out,
                 attempts=attempts,
                 switched=False,
             )
@@ -1094,6 +1107,7 @@ class CapabilityRouter:
         tools: list[dict[str, Any]] | None = None,
         **extra: Any,
     ) -> RouterResult:
+        check_spend_guardrails(self.db, role_name)
         now = self._now()
         candidates = self.candidates(role_name, now)
         if not candidates:
@@ -1136,6 +1150,17 @@ class CapabilityRouter:
                 self._sticky[role_name] = entry.channel_key
                 self._consecutive_errors[entry.channel_key] = 0
                 self._record_role_runtime(role_name, entry, latency_ms)
+                content_out = extract_content(response.body)
+                usage = response.body.get("usage") if isinstance(response.body, dict) else None
+                pt = int((usage or {}).get("prompt_tokens") or 0)
+                ct = int((usage or {}).get("completion_tokens") or 0)
+                if pt == 0 and ct == 0:
+                    pt = max(1, sum(len(str(m.get("content") or "")) for m in prepared_messages) // 4)
+                    ct = max(0, len(content_out) // 4)
+                try:
+                    record_llm_spend(self.db, role_name, provider_slug=entry.provider, model_id=entry.model, prompt_tokens=pt, completion_tokens=ct)
+                except Exception:  # noqa: BLE001 - accounting never breaks a completed call
+                    pass
                 attempts.append(Attempt(entry.channel_key, entry.tier, entry.harness, entry.model, response.status_code))
                 self.db.audit(
                     "router.success",
@@ -1147,7 +1172,7 @@ class CapabilityRouter:
                     role=role_name,
                     entry=entry,
                     response=response,
-                    content=extract_content(response.body),
+                    content=content_out,
                     attempts=attempts,
                     switched=bool(sticky_before and sticky_before != entry.channel_key) or len(attempts) > 1,
                 )

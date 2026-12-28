@@ -7,7 +7,13 @@ import type {
   BoardroomDecision,
   BoardroomParticipantsResponse,
   BoardroomSettings,
+  CompanyBudgetSettings,
   DiffsResponse,
+  Employee,
+  EmployeeDetailResponse,
+  EmployeeHeartbeatResponse,
+  EmployeeRolePack,
+  EmployeesResponse,
   ExternalBridgeResponse,
   FleetInfo,
   IntegrationCatalogResponse,
@@ -376,3 +382,48 @@ export const saveExternalBridge = (payload: {
   });
 export const getBridgeAudioSetup = () =>
   api<AudioSetupResponse>("/api/boardroom/external-bridge/audio-setup");
+
+/* ----------------------------------------------------------- AI Employees Hub */
+export const getEmployees = () => api<EmployeesResponse>("/api/employees");
+export const getEmployeeRolePacks = () =>
+  api<{ packs: EmployeeRolePack[]; departments: string[] }>("/api/employees/role-packs");
+export const getEmployeeDetail = (id: string) =>
+  api<EmployeeDetailResponse>(`/api/employees/${encodeURIComponent(id)}`);
+export const hireEmployee = (payload: Record<string, unknown>) =>
+  api<{ employee: Employee }>("/api/employees", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+export const updateEmployee = (id: string, patch: Record<string, unknown>) =>
+  api<{ employee: Employee }>(`/api/employees/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+export const deleteEmployee = (id: string) =>
+  api<{ deleted: boolean; id: string; slug: string }>(`/api/employees/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+export const updateCompanyBudget = (patch: {
+  monthly_cap_usd?: number;
+  monthly_token_cap?: number;
+  hard_stop_enabled?: boolean;
+}) =>
+  api<{ company_budget: CompanyBudgetSettings }>("/api/employees/company-budget", {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+export const triggerEmployeeHeartbeat = (id: string) =>
+  api<EmployeeHeartbeatResponse>(`/api/employees/${encodeURIComponent(id)}/heartbeat`, {
+    method: "POST",
+    body: "{}",
+  });
+export const steerEmployee = (id: string, instruction: string) =>
+  api<{ ok: boolean; mail_id: number; instruction: string; created_at: string }>(
+    `/api/employees/${encodeURIComponent(id)}/steer`,
+    { method: "POST", body: JSON.stringify({ instruction }) },
+  );
+export const checkoutEmployeeTask = (id: string, task_id: string, lease_seconds = 1800) =>
+  api<{ checked_out: boolean; employee: Employee; task: TaskItem }>(
+    `/api/employees/${encodeURIComponent(id)}/checkout-task`,
+    { method: "POST", body: JSON.stringify({ task_id, lease_seconds }) },
+  );

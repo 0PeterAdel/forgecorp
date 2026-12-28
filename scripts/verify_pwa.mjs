@@ -512,20 +512,29 @@ try {
   await desktop.keyboard.press("Escape");
   await desktop.waitForFunction(() => !document.querySelector(".bridge-modal"), null, { timeout: 4000 });
 
-  // Test @mention autocomplete popover in Composer.
-  await desktop.locator(".composer-input").fill("@c");
+  // Test @mention autocomplete popover & 3-tab sidebar (Chat | Transcript | Actions) + no global bottom Composer!
+  const noGlobalComposer = (await desktop.locator(".composer-dock").count()) === 0;
+  await desktop.locator('[data-testid="boardroom-chat-input"]').fill("@c");
   await desktop.waitForSelector('[data-testid="mention-popover"]', { timeout: 4000 });
   const mentionCount = await desktop.locator('[data-testid="mention-popover"] .mention-row').count();
   await desktop.keyboard.press("Escape");
 
   // Direct @cto fast turn (no slow coordinator timeout!).
-  await desktop.locator(".composer-input").fill("@cto plan the launch sprint for the new export endpoint");
-  await desktop.locator(".send-btn").click();
+  await desktop.locator('[data-testid="boardroom-chat-input"]').fill("@cto plan the launch sprint for the new export endpoint");
+  await desktop.locator('[data-testid="boardroom-chat-send"]').click();
   await desktop.waitForFunction(() => {
     const assistants = [...document.querySelectorAll(".msg.assistant")];
     return assistants.length >= 1 && !document.querySelector(".msg .thinking") && !document.querySelector(".msg .spinner");
   }, null, { timeout: 15000 });
   await desktop.waitForTimeout(450);
+  // Switch through Transcript and Actions tabs.
+  await desktop.locator('.meet-sidebar-tabs [data-tab="transcript"]').click();
+  await desktop.waitForSelector('[data-testid="boardroom-transcript-log"]', { timeout: 4000 });
+  await desktop.locator('.meet-sidebar-tabs [data-tab="actions"]').click();
+  await desktop.waitForSelector(".decisions-panel", { timeout: 4000 });
+  await desktop.locator('.meet-sidebar-tabs [data-tab="chat"]').click();
+  await desktop.waitForSelector('[data-testid="boardroom-chat-input"]', { timeout: 4000 });
+  await desktop.waitForTimeout(200);
   const boardroomInfo = await desktop.evaluate(() => ({
     personas: document.querySelectorAll('.floor .persona:not([data-role="founder"])').length,
     messages: document.querySelectorAll(".conversation .msg-row").length,
@@ -534,6 +543,7 @@ try {
   }));
   boardroomInfo.mentionCount = mentionCount;
   boardroomInfo.bridgeInfo = bridgeInfo;
+  boardroomInfo.noGlobalComposer = noGlobalComposer;
 
   // End meeting & compile sprint -> pending 1-tap approval card inside the boardroom thread.
   await desktop.locator('[data-testid="end-meeting"]').click();
@@ -1638,6 +1648,20 @@ try {
   }));
   await shot(mobile, SHOTS.mobileBoardroom);
 
+  // Mobile Employees check: 390x844 zero horizontal overflow.
+  await mobile.locator('.mobile-only[aria-label="Open navigation"]').click();
+  await mobile.waitForSelector(".mobile-nav-sheet", { timeout: 5000 });
+  await mobile.locator('.mobile-nav-sheet .rail-btn[aria-label="Employees"]').click();
+  await mobile.waitForSelector('[data-testid="employees-roster-grid"]', { timeout: 8000 });
+  await mobile.waitForTimeout(300);
+  const mobileEmployees = await mobile.evaluate(() => ({
+    cards: document.querySelectorAll(".emp-card").length,
+    nativeSelects: document.querySelectorAll("select").length,
+    overflowX: document.documentElement.scrollWidth - window.innerWidth,
+  }));
+  await shot(mobile, "/tmp/orx-employees-mobile-390x844.png");
+  report.mobile.employees = mobileEmployees;
+
   report.mobile.providers = mobileProviders;
   report.mobile.providersPool = mobileProvidersPool;
   report.mobile.providerModal = mobileProviderModal;
@@ -1677,6 +1701,7 @@ try {
     && boardroomStage.hasReset === true
     && boardroomStage.hasModeBadge === true
     && boardroomStage.hasControls === true
+    && boardroomInfo.noGlobalComposer === true
     && boardroomStage.hasInterrupt === true
     && boardroomStage.liveChip === "Live"
     && boardroomStage.footers === 0

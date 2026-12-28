@@ -8,6 +8,7 @@ import {
   SlidersHorizontal,
   SquarePen,
   UserRound,
+  Users,
 } from "lucide-react";
 import type { ViewKey } from "../types";
 
@@ -34,6 +35,7 @@ export function LeftRail({ view, onSelect, onNewThread, onOpenCustomize, onNavig
   const items: RailItem[] = [
     { key: "new", label: "New thread", icon: SquarePen, action: onNewThread },
     { key: "boardroom", label: "Boardroom", icon: AudioLines, action: () => onSelect("boardroom"), active: view === "boardroom" },
+    { key: "employees", label: "Employees", icon: Users, action: () => onSelect("employees"), active: view === "employees" },
     { key: "board", label: "Sprint board", icon: ListTodo, action: () => onSelect("board"), active: view === "board" },
     { key: "worktrees", label: "Worktrees & diffs", icon: GitBranch, action: () => onSelect("worktrees"), active: view === "worktrees" },
     { key: "providers", label: "Providers", icon: KeyRound, action: () => onSelect("providers"), active: view === "providers" },

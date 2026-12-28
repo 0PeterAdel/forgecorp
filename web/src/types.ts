@@ -1,5 +1,5 @@
 export type Mode = "direct" | "boardroom" | "sprint";
-export type ViewKey = "home" | "boardroom" | "board" | "worktrees" | "providers" | "integrations";
+export type ViewKey = "home" | "boardroom" | "employees" | "board" | "worktrees" | "providers" | "integrations";
 export type DrawerTab = "overview" | "tokens" | "customize";
 export type AccentKey = "ice" | "ocean" | "obsidian" | "emerald";
 export type Density = "comfortable" | "compact";
@@ -847,4 +847,129 @@ export interface AudioSetupPlatform {
 export interface AudioSetupResponse {
   detected_os: "linux" | "macos" | "windows" | string;
   platforms: Record<string, AudioSetupPlatform>;
+}
+
+/* ----------------------------------------------------------- AI Employees Hub */
+export type EmployeeDepartment =
+  | "Executive"
+  | "Engineering"
+  | "Quality & Security"
+  | "Product & Research"
+  | "Operations";
+export type EmployeeStatus = "active" | "working" | "idle" | "paused" | "budget_capped";
+export type HeartbeatCadence = "on_demand" | "15m" | "hourly" | "daily";
+export type BudgetAlertLevel = "ok" | "50" | "75" | "90" | "100";
+export type ToolPermissionLevel = "allow" | "ask" | "prohibit";
+
+export interface Employee {
+  id: string;
+  slug: string;
+  name: string;
+  title: string;
+  department: EmployeeDepartment;
+  reports_to_id: string | null;
+  status: EmployeeStatus;
+  provider_slug: string;
+  provider_name?: string;
+  model_id: string;
+  soul_md: string;
+  heartbeat_md: string;
+  heartbeat_cadence: HeartbeatCadence;
+  last_heartbeat_at: string | null;
+  monthly_budget_usd: number;
+  monthly_token_cap: number;
+  spent_usd_mtd: number;
+  tokens_used_mtd: number;
+  budget_alert_level: BudgetAlertLevel;
+  utilization_pct: number;
+  usd_pct?: number;
+  token_pct?: number;
+  hard_stopped?: boolean;
+  hard_stop_scope?: string;
+  assigned_skills: string[];
+  tool_permissions: Record<string, ToolPermissionLevel>;
+  active_task_id: string | null;
+  active_task?: TaskItem | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EmployeeRolePack {
+  pack_id: string;
+  slug: string;
+  name: string;
+  title: string;
+  department: EmployeeDepartment;
+  heartbeat_cadence: HeartbeatCadence;
+  provider_slug: string;
+  model_id: string;
+  monthly_budget_usd: number;
+  monthly_token_cap: number;
+  summary: string;
+  soul_md: string;
+  heartbeat_md: string;
+}
+
+export interface EmployeeSpendEvent {
+  id: number;
+  employee_id: string;
+  provider_slug: string;
+  model_id: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  estimated_usd: number;
+  created_at: string;
+}
+
+export interface CompanyBudgetSettings {
+  monthly_cap_usd: number;
+  monthly_token_cap: number;
+  hard_stop_enabled: boolean;
+  spent_usd_mtd: number;
+  tokens_used_mtd: number;
+  utilization_pct: number;
+  usd_pct: number;
+  token_pct: number;
+  alert_level: BudgetAlertLevel;
+  updated_at?: string;
+}
+
+export interface ConnectedAppScope {
+  slug: string;
+  name: string;
+  kind: string;
+}
+
+export interface EmployeesResponse {
+  employees: Employee[];
+  edges: Array<{ source: string; target: string }>;
+  company_budget: CompanyBudgetSettings;
+  summary: {
+    total: number;
+    active: number;
+    working: number;
+    idle: number;
+    paused: number;
+    budget_capped: number;
+  };
+  departments: EmployeeDepartment[];
+  department_counts: Record<string, number>;
+  installed_skills: string[];
+  connected_apps: ConnectedAppScope[];
+}
+
+export interface EmployeeDetailResponse {
+  employee: Employee;
+  spend_events: EmployeeSpendEvent[];
+  active_task: TaskItem | null;
+}
+
+export interface EmployeeHeartbeatResponse {
+  ok: boolean;
+  employee: Employee;
+  checked_at: string;
+  ready_tasks: Array<{ id: string; title: string; role: string; status: string }>;
+  checklist_items: string[];
+  budget_status: Record<string, unknown>;
+  summary: string;
 }

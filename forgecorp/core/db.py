@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
@@ -356,6 +356,59 @@ CREATE TABLE IF NOT EXISTS integration_connections (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_integration_connections_enabled ON integration_connections(enabled, status);
+
+-- Schema v6: AI Employees Hub, org hierarchy, heartbeats, permissions, spend guardrails.
+CREATE TABLE IF NOT EXISTS employees (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    title TEXT NOT NULL,
+    department TEXT NOT NULL DEFAULT 'Engineering'
+        CHECK (department IN ('Executive', 'Engineering', 'Quality & Security', 'Product & Research', 'Operations')),
+    reports_to_id TEXT REFERENCES employees(id) ON DELETE SET NULL,
+    status TEXT NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active', 'working', 'idle', 'paused', 'budget_capped')),
+    provider_slug TEXT NOT NULL DEFAULT 'freellmapi',
+    model_id TEXT NOT NULL DEFAULT 'auto:coding-tested',
+    soul_md TEXT NOT NULL DEFAULT '',
+    heartbeat_md TEXT NOT NULL DEFAULT '',
+    heartbeat_cadence TEXT NOT NULL DEFAULT 'on_demand'
+        CHECK (heartbeat_cadence IN ('on_demand', '15m', 'hourly', 'daily')),
+    last_heartbeat_at TEXT,
+    monthly_budget_usd REAL NOT NULL DEFAULT 0.0,
+    monthly_token_cap INTEGER NOT NULL DEFAULT 0,
+    spent_usd_mtd REAL NOT NULL DEFAULT 0.0,
+    tokens_used_mtd INTEGER NOT NULL DEFAULT 0,
+    budget_alert_level TEXT NOT NULL DEFAULT 'ok'
+        CHECK (budget_alert_level IN ('ok', '50', '75', '90', '100')),
+    assigned_skills_json TEXT NOT NULL DEFAULT '[]',
+    tool_permissions_json TEXT NOT NULL DEFAULT '{}',
+    active_task_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_employees_status ON employees(status, department);
+CREATE INDEX IF NOT EXISTS idx_employees_reports_to ON employees(reports_to_id);
+
+CREATE TABLE IF NOT EXISTS employee_spend_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    employee_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    provider_slug TEXT NOT NULL DEFAULT '',
+    model_id TEXT NOT NULL DEFAULT '',
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    estimated_usd REAL NOT NULL DEFAULT 0.0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_employee_spend_emp ON employee_spend_events(employee_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS company_budget_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    monthly_cap_usd REAL NOT NULL DEFAULT 100.0,
+    monthly_token_cap INTEGER NOT NULL DEFAULT 50000000,
+    hard_stop_enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -2078,3 +2131,354 @@ class Database:
         with self.transaction() as conn:
             cursor = conn.execute("DELETE FROM integration_connections WHERE slug = ?", (slug,))
             return cursor.rowcount == 1
+
+    # ------------------------------------------------- employees (schema v6)
+    @staticmethod
+    def _employee_from_row(row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            skills = json.loads(row["assigned_skills_json"] or "[]")
+            if not isinstance(skills, list):
+                skills = []
+        except (TypeError, ValueError):
+            skills = []
+        try:
+            perms = json.loads(row["tool_permissions_json"] or "{}")
+            if not isinstance(perms, dict):
+                perms = {}
+        except (TypeError, ValueError):
+            perms = {}
+        return {
+            "id": row["id"],
+            "slug": row["slug"],
+            "name": row["name"],
+            "title": row["title"],
+            "department": row["department"],
+            "reports_to_id": row["reports_to_id"],
+            "status": row["status"],
+            "provider_slug": row["provider_slug"],
+            "model_id": row["model_id"],
+            "soul_md": row["soul_md"],
+            "heartbeat_md": row["heartbeat_md"],
+            "heartbeat_cadence": row["heartbeat_cadence"],
+            "last_heartbeat_at": row["last_heartbeat_at"],
+            "monthly_budget_usd": float(row["monthly_budget_usd"] or 0.0),
+            "monthly_token_cap": int(row["monthly_token_cap"] or 0),
+            "spent_usd_mtd": float(row["spent_usd_mtd"] or 0.0),
+            "tokens_used_mtd": int(row["tokens_used_mtd"] or 0),
+            "budget_alert_level": row["budget_alert_level"],
+            "assigned_skills": [str(s) for s in skills],
+            "tool_permissions": {str(k): str(v) for k, v in perms.items()},
+            "active_task_id": row["active_task_id"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def _assert_no_org_cycle(
+        self,
+        conn: sqlite3.Connection,
+        employee_id: str,
+        reports_to_id: str | None,
+    ) -> None:
+        if not reports_to_id:
+            return
+        if reports_to_id == employee_id:
+            raise ValueError("An employee cannot report to themselves.")
+        exists = conn.execute("SELECT id FROM employees WHERE id = ?", (reports_to_id,)).fetchone()
+        if exists is None:
+            raise ValueError(f"Manager not found: {reports_to_id}")
+        seen: set[str] = {employee_id}
+        cursor_id: str | None = reports_to_id
+        while cursor_id:
+            if cursor_id in seen:
+                raise ValueError("Org chart cycle detected in reports_to hierarchy.")
+            seen.add(cursor_id)
+            row = conn.execute("SELECT reports_to_id FROM employees WHERE id = ?", (cursor_id,)).fetchone()
+            cursor_id = row["reports_to_id"] if row is not None else None
+
+    def list_employees(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM employees ORDER BY created_at ASC, name ASC"
+            ).fetchall()
+        return [self._employee_from_row(row) for row in rows]
+
+    def get_employee(self, employee_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM employees WHERE id = ?", (employee_id,)).fetchone()
+        return self._employee_from_row(row) if row is not None else None
+
+    def get_employee_by_slug(self, slug: str) -> dict[str, Any] | None:
+        normalized = str(slug or "").strip().lstrip("@").lower()
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM employees WHERE lower(slug) = ?", (normalized,)).fetchone()
+        return self._employee_from_row(row) if row is not None else None
+
+    def create_employee(
+        self,
+        *,
+        employee_id: str,
+        slug: str,
+        name: str,
+        title: str,
+        department: str = "Engineering",
+        reports_to_id: str | None = None,
+        status: str = "active",
+        provider_slug: str = "freellmapi",
+        model_id: str = "auto:coding-tested",
+        soul_md: str = "",
+        heartbeat_md: str = "",
+        heartbeat_cadence: str = "on_demand",
+        monthly_budget_usd: float = 0.0,
+        monthly_token_cap: int = 0,
+        assigned_skills: list[str] | None = None,
+        tool_permissions: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        now = iso(utcnow())
+        clean_slug = str(slug or "").strip().lstrip("@").lower()
+        with self.transaction() as conn:
+            if reports_to_id:
+                self._assert_no_org_cycle(conn, employee_id, reports_to_id)
+            conn.execute(
+                """INSERT INTO employees (
+                       id, slug, name, title, department, reports_to_id, status,
+                       provider_slug, model_id, soul_md, heartbeat_md, heartbeat_cadence,
+                       last_heartbeat_at, monthly_budget_usd, monthly_token_cap,
+                       spent_usd_mtd, tokens_used_mtd, budget_alert_level,
+                       assigned_skills_json, tool_permissions_json, active_task_id,
+                       created_at, updated_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 0.0, 0, 'ok', ?, ?, NULL, ?, ?)""",
+                (
+                    employee_id,
+                    clean_slug,
+                    name.strip()[:120],
+                    title.strip()[:140],
+                    department,
+                    reports_to_id or None,
+                    status,
+                    provider_slug.strip() or "freellmapi",
+                    model_id.strip() or "auto:coding-tested",
+                    soul_md,
+                    heartbeat_md,
+                    heartbeat_cadence,
+                    max(0.0, float(monthly_budget_usd or 0.0)),
+                    max(0, int(monthly_token_cap or 0)),
+                    json.dumps(list(assigned_skills or []), ensure_ascii=False),
+                    json.dumps(dict(tool_permissions or {}), ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM employees WHERE id = ?", (employee_id,)).fetchone()
+        return self._employee_from_row(row)  # type: ignore[arg-type]
+
+    def update_employee(self, employee_id: str, **fields: Any) -> dict[str, Any] | None:
+        allowed = {
+            "slug", "name", "title", "department", "reports_to_id", "status",
+            "provider_slug", "model_id", "soul_md", "heartbeat_md", "heartbeat_cadence",
+            "last_heartbeat_at", "monthly_budget_usd", "monthly_token_cap",
+            "spent_usd_mtd", "tokens_used_mtd", "budget_alert_level",
+            "assigned_skills", "tool_permissions", "active_task_id",
+        }
+        updates: dict[str, Any] = {}
+        for key, value in fields.items():
+            if key not in allowed:
+                continue
+            if key == "slug" and value is not None:
+                value = str(value).strip().lstrip("@").lower()
+            elif key == "reports_to_id":
+                value = value or None
+            elif key == "monthly_budget_usd" and value is not None:
+                value = max(0.0, float(value))
+            elif key == "spent_usd_mtd" and value is not None:
+                value = max(0.0, float(value))
+            elif key in {"monthly_token_cap", "tokens_used_mtd"} and value is not None:
+                value = max(0, int(value))
+            elif key == "assigned_skills":
+                key, value = "assigned_skills_json", json.dumps(list(value or []), ensure_ascii=False)
+            elif key == "tool_permissions":
+                key, value = "tool_permissions_json", json.dumps(dict(value or {}), ensure_ascii=False)
+            updates[key] = value
+        if not updates:
+            return self.get_employee(employee_id)
+        updates["updated_at"] = iso(utcnow())
+        with self.transaction() as conn:
+            current = conn.execute("SELECT id FROM employees WHERE id = ?", (employee_id,)).fetchone()
+            if current is None:
+                return None
+            if "reports_to_id" in updates:
+                self._assert_no_org_cycle(conn, employee_id, updates["reports_to_id"])
+            columns = ", ".join(f"{col} = ?" for col in updates)
+            conn.execute(
+                f"UPDATE employees SET {columns} WHERE id = ?",
+                (*updates.values(), employee_id),
+            )
+            row = conn.execute("SELECT * FROM employees WHERE id = ?", (employee_id,)).fetchone()
+        return self._employee_from_row(row) if row is not None else None
+
+    def delete_employee(self, employee_id: str) -> bool:
+        now = iso(utcnow())
+        with self.transaction() as conn:
+            row = conn.execute("SELECT active_task_id, slug FROM employees WHERE id = ?", (employee_id,)).fetchone()
+            if row is None:
+                return False
+            if row["active_task_id"]:
+                conn.execute(
+                    """UPDATE tasks SET owner_agent = NULL, lease_expires_at = NULL,
+                       status = CASE WHEN status = 'in_progress' THEN 'ready' ELSE status END,
+                       updated_at = ? WHERE id = ?""",
+                    (now, row["active_task_id"]),
+                )
+            cursor = conn.execute("DELETE FROM employees WHERE id = ?", (employee_id,))
+            return cursor.rowcount == 1
+
+    def get_company_budget(self) -> dict[str, Any]:
+        now = iso(utcnow())
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM company_budget_settings WHERE id = 1").fetchone()
+            if row is None:
+                conn.execute(
+                    """INSERT INTO company_budget_settings (id, monthly_cap_usd, monthly_token_cap, hard_stop_enabled, updated_at)
+                       VALUES (1, 100.0, 50000000, 1, ?)""",
+                    (now,),
+                )
+                row = conn.execute("SELECT * FROM company_budget_settings WHERE id = 1").fetchone()
+        return {
+            "monthly_cap_usd": float(row["monthly_cap_usd"] or 0.0),
+            "monthly_token_cap": int(row["monthly_token_cap"] or 0),
+            "hard_stop_enabled": bool(row["hard_stop_enabled"]),
+            "updated_at": row["updated_at"],
+        }
+
+    def update_company_budget(
+        self,
+        *,
+        monthly_cap_usd: float | None = None,
+        monthly_token_cap: int | None = None,
+        hard_stop_enabled: bool | None = None,
+    ) -> dict[str, Any]:
+        current = self.get_company_budget()
+        cap_usd = max(0.0, float(monthly_cap_usd)) if monthly_cap_usd is not None else current["monthly_cap_usd"]
+        cap_tok = max(0, int(monthly_token_cap)) if monthly_token_cap is not None else current["monthly_token_cap"]
+        hard_stop = int(bool(hard_stop_enabled)) if hard_stop_enabled is not None else int(current["hard_stop_enabled"])
+        now = iso(utcnow())
+        with self.transaction() as conn:
+            conn.execute(
+                """UPDATE company_budget_settings
+                   SET monthly_cap_usd = ?, monthly_token_cap = ?, hard_stop_enabled = ?, updated_at = ?
+                   WHERE id = 1""",
+                (cap_usd, cap_tok, hard_stop, now),
+            )
+        return self.get_company_budget()
+
+    def sum_company_spend_mtd(self) -> tuple[float, int]:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(spent_usd_mtd), 0.0) AS usd, COALESCE(SUM(tokens_used_mtd), 0) AS tok FROM employees"
+            ).fetchone()
+        return float(row["usd"] or 0.0), int(row["tok"] or 0)
+
+    def record_employee_spend_event(
+        self,
+        employee_id: str,
+        *,
+        provider_slug: str = "",
+        model_id: str = "",
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        estimated_usd: float = 0.0,
+    ) -> dict[str, Any]:
+        now = iso(utcnow())
+        pt = max(0, int(prompt_tokens or 0))
+        ct = max(0, int(completion_tokens or 0))
+        usd = max(0.0, float(estimated_usd or 0.0))
+        with self.transaction() as conn:
+            cur = conn.execute(
+                """INSERT INTO employee_spend_events
+                   (employee_id, provider_slug, model_id, prompt_tokens, completion_tokens, estimated_usd, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (employee_id, provider_slug, model_id, pt, ct, usd, now),
+            )
+            conn.execute(
+                """UPDATE employees
+                   SET spent_usd_mtd = spent_usd_mtd + ?, tokens_used_mtd = tokens_used_mtd + ?, updated_at = ?
+                   WHERE id = ?""",
+                (usd, pt + ct, now, employee_id),
+            )
+            event_id = int(cur.lastrowid)
+        return {
+            "id": event_id,
+            "employee_id": employee_id,
+            "provider_slug": provider_slug,
+            "model_id": model_id,
+            "prompt_tokens": pt,
+            "completion_tokens": ct,
+            "estimated_usd": usd,
+            "created_at": now,
+        }
+
+    def list_employee_spend_events(self, employee_id: str, limit: int = 30) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit or 30), 200))
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT id, employee_id, provider_slug, model_id, prompt_tokens, completion_tokens, estimated_usd, created_at
+                   FROM employee_spend_events
+                   WHERE employee_id = ?
+                   ORDER BY id DESC
+                   LIMIT ?""",
+                (employee_id, safe_limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def checkout_task_for_employee(
+        self,
+        employee_id: str,
+        task_id: str,
+        *,
+        lease_seconds: int = 1800,
+    ) -> tuple[bool, str, dict[str, Any] | None]:
+        """Atomically claim a task for an employee inside one BEGIN IMMEDIATE transaction."""
+        now = utcnow()
+        now_str = iso(now)
+        expires = iso(now + timedelta(seconds=max(60, int(lease_seconds))))
+        with self.transaction() as conn:
+            emp = conn.execute("SELECT * FROM employees WHERE id = ?", (employee_id,)).fetchone()
+            if emp is None:
+                return False, "not_found", None
+            if emp["status"] in {"paused", "budget_capped"}:
+                return False, "employee_inactive", None
+            task = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            if task is None:
+                return False, "not_found", None
+            other_holder = conn.execute(
+                "SELECT id FROM employees WHERE active_task_id = ? AND id != ?",
+                (task_id, employee_id),
+            ).fetchone()
+            if other_holder is not None:
+                return False, "conflict", None
+            if task["status"] == "in_progress" and task["owner_agent"] and task["owner_agent"] != emp["slug"]:
+                return False, "conflict", None
+            cursor = conn.execute(
+                """UPDATE tasks
+                   SET status = 'in_progress', owner_agent = ?, attempt = attempt + 1,
+                       lease_expires_at = ?, updated_at = ?
+                   WHERE id = ? AND (status IN ('ready', 'pending') OR (status = 'in_progress' AND (owner_agent IS NULL OR owner_agent = ?)))""",
+                (emp["slug"], expires, now_str, task_id, emp["slug"]),
+            )
+            if cursor.rowcount != 1:
+                return False, "conflict", None
+            conn.execute(
+                "UPDATE employees SET active_task_id = ?, status = 'working', updated_at = ? WHERE id = ?",
+                (task_id, now_str, employee_id),
+            )
+            updated_task = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return True, "checked_out", {
+            "id": updated_task["id"],
+            "title": updated_task["title"],
+            "goal": updated_task["goal"],
+            "role": updated_task["role"],
+            "status": updated_task["status"],
+            "owner_agent": updated_task["owner_agent"],
+            "attempt": updated_task["attempt"],
+            "lease_expires_at": updated_task["lease_expires_at"],
+            "updated_at": updated_task["updated_at"],
+        }

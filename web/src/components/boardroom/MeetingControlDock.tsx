@@ -4,7 +4,7 @@ import {
   LayoutGrid,
   Link2,
   Maximize2,
-  MessageSquareText,
+  MessageSquare,
   Mic,
   MicOff,
   PhoneOff,
@@ -13,6 +13,8 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+
+export type MeetingSideTab = "chat" | "transcript" | "actions";
 
 interface Props {
   recording: boolean;
@@ -28,7 +30,7 @@ interface Props {
   layout: "gallery" | "spotlight";
   onToggleLayout: () => void;
   decisionsCount: number;
-  sideTab: "transcript" | "decisions";
+  sideTab: MeetingSideTab;
   sidebarOpen: boolean;
   onToggleDecisions: () => void;
   onToggleSidebar: () => void;
@@ -65,7 +67,7 @@ export function MeetingControlDock({
 }: Props) {
   const isArabic = sttLang.startsWith("ar");
   return (
-    <div className="stage-controls meet-dock glass-strong" role="toolbar" aria-label="Meeting controls">
+    <div className="stage-controls meet-dock glass-strong" role="toolbar" aria-label="Meeting controls" data-testid="meeting-control-dock">
       <div className="dock-group">
         <button
           type="button"
@@ -139,10 +141,10 @@ export function MeetingControlDock({
       <div className="dock-group">
         <button
           type="button"
-          className={`dock-btn ${sidebarOpen && sideTab === "decisions" ? "is-on" : ""}`}
+          className={`dock-btn ${sidebarOpen && sideTab === "actions" ? "is-on" : ""}`}
           onClick={onToggleDecisions}
           data-testid="decisions-toggle"
-          title="Decisions & Sprint compiler"
+          title="Actions, decisions & Sprint compiler"
         >
           <Sparkles size={14} strokeWidth={2} />
           <span className="dock-label">Decisions</span>
@@ -160,12 +162,13 @@ export function MeetingControlDock({
         </button>
         <button
           type="button"
-          className={`dock-btn ${sidebarOpen && sideTab === "transcript" ? "is-on" : ""}`}
+          className={`dock-btn ${sidebarOpen && sideTab === "chat" ? "is-on" : ""}`}
           onClick={onToggleSidebar}
           data-testid="sidebar-toggle"
-          title="Toggle transcript panel"
+          title="Toggle meeting chat sidebar"
         >
-          <MessageSquareText size={14} strokeWidth={2} />
+          <MessageSquare size={14} strokeWidth={2} />
+          <span className="dock-label">Chat</span>
         </button>
       </div>
 

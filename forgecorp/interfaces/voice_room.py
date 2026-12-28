@@ -102,10 +102,16 @@ def detect_language_code(text: str) -> str:
     return "en"
 
 
-def parse_direct_mentions(transcript: str, roles: RoleRegistry | None = None) -> list[str]:
-    """Extract ordered deduplicated active role names from explicit ``@handle`` mentions."""
+def parse_direct_mentions(
+    transcript: str,
+    roles: RoleRegistry | None = None,
+    *,
+    extra_handles: Sequence[str] | None = None,
+) -> list[str]:
+    """Extract ordered deduplicated active role/employee slugs from explicit ``@handle`` mentions."""
     registry = roles or load_roles()
-    valid_roles = list(registry.roles)
+    extras = {str(h).strip().lstrip("@").lower() for h in (extra_handles or ()) if str(h).strip()}
+    valid_roles = list(registry.roles) + [h for h in sorted(extras) if h not in registry.roles]
     ordered: list[str] = []
     for match in _EXPLICIT_MENTION_RE.finditer(transcript or ""):
         token = match.group(1).strip().lower()
@@ -117,7 +123,7 @@ def parse_direct_mentions(transcript: str, roles: RoleRegistry | None = None) ->
         mapped = EXPLICIT_MENTION_ALIASES.get(token)
         if mapped and mapped in registry.roles and mapped not in ordered:
             ordered.append(mapped)
-        elif token in registry.roles and token not in ordered:
+        elif (token in registry.roles or token in extras) and token not in ordered:
             ordered.append(token)
     return ordered
 

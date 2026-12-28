@@ -65,6 +65,7 @@ import { BoardView } from "./components/BoardView";
 import { WorktreesView } from "./components/WorktreesView";
 import { ProvidersView } from "./components/ProvidersView";
 import { IntegrationsView } from "./components/IntegrationsView";
+import { EmployeesView } from "./components/EmployeesView";
 import { TopTabs } from "./components/TopTabs";
 import { LeftRail } from "./components/LeftRail";
 import { RightDrawer } from "./components/RightDrawer";
@@ -1578,7 +1579,7 @@ export default function App() {
             onOpenMobileNav={() => setMobileNavOpen(true)}
           />
 
-          <div className={`canvas-body ${isEmptyHome ? "is-home" : ""}`} ref={canvasRef}>
+          <div className={`canvas-body ${isEmptyHome ? "is-home" : ""} ${view === "boardroom" ? "is-boardroom" : ""}`} ref={canvasRef}>
             {isEmptyHome ? (
               <HomeCanvas
                 composer={composer}
@@ -1609,6 +1610,7 @@ export default function App() {
                 {view === "boardroom" && (
                   <BoardroomStage
                     personas={personas}
+                    roles={roles}
                     participants={boardroomParticipants}
                     coordinator={boardroomCoordinator}
                     decisions={boardroomDecisions}
@@ -1627,6 +1629,8 @@ export default function App() {
                     ending={endingMeeting}
                     compilingSprint={compilingSprint}
                     note={meetingNote}
+                    prefill={prefill}
+                    onSend={(text) => void handleSend(text)}
                     onToggleRecord={() => void toggleRecording()}
                     onToggleSttLang={toggleSttLang}
                     onToggleTts={toggleTts}
@@ -1646,6 +1650,9 @@ export default function App() {
                       highlightDecisions
                     />
                   </BoardroomStage>
+                )}
+                {view === "employees" && (
+                  <EmployeesView onEmployeesChanged={() => void refreshBoardroomParticipants()} />
                 )}
                 {view === "board" && (
                   <BoardView
@@ -1668,7 +1675,7 @@ export default function App() {
             )}
           </div>
 
-          {(view === "home" || view === "boardroom") && !isEmptyHome && (
+          {view === "home" && !isEmptyHome && (
             <div className="composer-dock">{composer}</div>
           )}
         </main>
