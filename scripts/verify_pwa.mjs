@@ -41,6 +41,7 @@ const SHOTS = {
   desktopIntegrationsClosed: "/tmp/orx-desktop-integrations-drawer-open-1440x900.png",
   desktopIntegrationsSkills: "/tmp/orx-desktop-integrations-skills-1440x900.png",
   desktopIntegrationsMcpModal: "/tmp/orx-desktop-integrations-mcp-modal-1440x900.png",
+  desktopIntegrationsConnectAgents: "/tmp/orx-desktop-integrations-connect-agents-1440x900.png",
   desktopIntegrationsHub: "/tmp/orx-desktop-integrations-hub-1440x900.png",
   mobileProviders: "/tmp/orx-mobile-providers-390x844.png",
   mobileProvidersPool: "/tmp/orx-mobile-providers-pool-390x844.png",
@@ -736,7 +737,9 @@ try {
   });
 
   await desktop.locator('.desktop-rail .rail-btn[aria-label="Integrations"]').click();
+  await desktop.mouse.move(720, 450);
   await desktop.waitForSelector(".integrations-view .int-tabs", { timeout: 10000 });
+  await desktop.waitForSelector(".mcp-gate-bar", { timeout: 10000 });
   await desktop.waitForSelector(".installed-card", { timeout: 10000 });
   await desktop.waitForFunction(() => !document.querySelector(".integrations-view .empty-card")?.textContent?.includes("Loading integrations"), null, { timeout: 8000 });
   await desktop.waitForTimeout(450);
@@ -744,6 +747,12 @@ try {
   const integrationsInstalled = await desktop.evaluate(() => ({
     railActive: document.querySelector('.desktop-rail .rail-btn[aria-label="Integrations"]')?.classList.contains("active") === true,
     tabs: [...document.querySelectorAll(".int-tab")].map((el) => ({ key: el.getAttribute("data-tab"), label: el.textContent?.trim(), active: el.classList.contains("active") })),
+    gateBar: Boolean(document.querySelector(".mcp-gate-bar")),
+    gateUrl: document.querySelector(".mcp-gate-url")?.textContent?.trim() ?? "",
+    gateKey: document.querySelector(".mcp-gate-key-val")?.textContent?.trim() ?? "",
+    connectAgentsBtn: Boolean(document.querySelector(".connect-agents-btn")),
+    syncCatalogBtn: Boolean(document.querySelector(".sync-catalog-btn")),
+    addCustomMcpBtn: Boolean(document.querySelector(".add-mcp-btn")),
     filters: document.querySelectorAll(".filter-chip").length,
     installedCards: document.querySelectorAll(".installed-card").length,
     installedKinds: {
@@ -753,6 +762,7 @@ try {
     },
     summaryChips: document.querySelectorAll(".int-summary-strip .meta-chip").length,
     nativeSelects: document.querySelectorAll(".integrations-view select").length,
+    freeLlmapiBranding: /freellmapi/i.test(document.querySelector(".integrations-view")?.innerText ?? ""),
     overflowX: document.documentElement.scrollWidth - window.innerWidth,
   }));
   await shot(desktop, SHOTS.desktopIntegrationsInstalled);
@@ -763,6 +773,30 @@ try {
   await desktop.locator(".topbar .drawer-toggle").click();
   await desktop.waitForSelector(".drawer.open", { timeout: 5000 });
   await desktop.waitForTimeout(350);
+
+  // Connect Agents modal: verify all 8 snippets and official agent logos.
+  await desktop.locator(".connect-agents-btn").click();
+  await desktop.waitForSelector(".connect-agents-modal .connect-agent-card", { timeout: 6000 });
+  await desktop.waitForFunction(() => {
+    const imgs = [...document.querySelectorAll(".connect-agents-modal img.brand-logo")];
+    return imgs.length === 8 && imgs.every((img) => img.complete && img.naturalWidth > 0);
+  }, null, { timeout: 10000 }).catch(() => {});
+  await desktop.waitForTimeout(350);
+  const connectAgentsInfo = await desktop.evaluate(() => {
+    const modal = document.querySelector(".connect-agents-modal");
+    const rect = modal.getBoundingClientRect();
+    const imgs = [...modal.querySelectorAll("img.brand-logo")];
+    return {
+      cards: modal.querySelectorAll(".connect-agent-card").length,
+      brandLogos: imgs.length,
+      brandLogosBroken: imgs.filter((img) => !img.complete || img.naturalWidth <= 0).length,
+      inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
+      overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  await shot(desktop, SHOTS.desktopIntegrationsConnectAgents);
+  await desktop.locator('.connect-agents-modal .icon-btn[aria-label^="Close "]').first().click();
+  await desktop.waitForFunction(() => !document.querySelector(".connect-agents-modal"), null, { timeout: 5000 });
 
   // Inspect tools drawer from the internal installed MCP server.
   await desktop.locator('.installed-card[data-install-kind="mcp"]').first().locator(".installed-actions .btn", { hasText: "Inspect Tools" }).click();
@@ -786,97 +820,7 @@ try {
   await desktop.locator('.int-tools-drawer .int-tools-head button[aria-label="Close tools drawer"]').click();
   await desktop.waitForFunction(() => !document.querySelector(".int-tools-drawer"), null, { timeout: 5000 });
 
-  // Skills tab: upload a real SKILL.md, verify lock hashing, then clean it up.
-  await desktop.locator('.int-tab[data-tab="skills"]').click();
-  await desktop.waitForSelector(".skill-dropzone", { timeout: 8000 });
-  await desktop.waitForSelector(".skill-row", { timeout: 8000 });
-  await desktop.waitForTimeout(400);
-  const skillsBase = await desktop.evaluate(() => ({
-    tabActive: document.querySelector('.int-tab[data-tab="skills"]')?.classList.contains("active") === true,
-    rows: document.querySelectorAll(".skill-row").length,
-    dropzone: Boolean(document.querySelector(".skill-dropzone")),
-    installDisabledEmpty: document.querySelector(".install-skill-btn")?.disabled === true,
-    fileInput: Boolean(document.querySelector(".skill-file-input")),
-    githubPlaceholder: document.querySelector('input[aria-label="GitHub repo or raw SKILL.md URL"]')?.getAttribute("placeholder") ?? "",
-    overflowX: document.documentElement.scrollWidth - window.innerWidth,
-  }));
-  await desktop.locator('input[aria-label="GitHub repo or raw SKILL.md URL"]').fill("owner/repo");
-  const installEnabledWithValue = await desktop.locator(".install-skill-btn").isEnabled();
-  await desktop.locator('input[aria-label="GitHub repo or raw SKILL.md URL"]').fill("");
-  const installDisabledAfterClear = !(await desktop.locator(".install-skill-btn").isEnabled());
-
-  const qaSkillFile = path.join(os.tmpdir(), "orx-qa-skill-SKILL.md");
-  fs.writeFileSync(
-    qaSkillFile,
-    "---\nname: QA Upload Skill\ndescription: Real upload from Playwright QA.\n---\n\n# QA Upload Skill\n\nVerifies upload, SHA-256 hashing, and skills-lock.json.\n",
-    "utf8",
-  );
-  await desktop.locator(".skill-file-input").setInputFiles(qaSkillFile);
-  const qaSkillRow = desktop.locator(".skill-row", { hasText: "QA Upload Skill" });
-  await qaSkillRow.waitFor({ timeout: 12000 });
-  await desktop.waitForTimeout(450);
-  const uploadedSkill = await desktop.evaluate(async () => {
-    const row = [...document.querySelectorAll(".skill-row")].find((el) => el.textContent?.includes("QA Upload Skill"));
-    const summary = await fetch("/api/integrations/summary").then((r) => r.json());
-    const skill = (summary.skills ?? []).find((item) => item.slug === row?.getAttribute("data-skill"));
-    return {
-      slug: row?.getAttribute("data-skill") ?? null,
-      lockVerifiedChip: Boolean([...row.querySelectorAll(".meta-chip")].find((el) => el.textContent?.trim() === "lock verified")),
-      sha256Shown: row?.textContent?.includes("sha256") === true,
-      apiSlug: skill?.slug ?? null,
-      apiLocked: Boolean(skill?.locked),
-      apiShaMatchesLock: Boolean(skill?.sha256 && skill?.locked_sha256 === skill?.sha256),
-      overflowX: document.documentElement.scrollWidth - window.innerWidth,
-    };
-  });
-  const lockPath = path.join(process.cwd(), "skills-lock.json");
-  const lockExists = fs.existsSync(lockPath);
-  let lockHasEntry = false;
-  if (lockExists) {
-    try {
-      const lock = JSON.parse(fs.readFileSync(lockPath, "utf8"));
-      const entries = lock.skills ?? lock;
-      lockHasEntry = Boolean(entries && uploadedSkill.slug && entries[uploadedSkill.slug]);
-    } catch (_) {
-      lockHasEntry = false;
-    }
-  }
-  const skillInstalledDisk = Boolean(uploadedSkill.slug)
-    && fs.existsSync(path.join(process.cwd(), ".agents", "skills", uploadedSkill.slug, "SKILL.md"));
-  await desktop.locator(".skills-top").scrollIntoViewIfNeeded();
-  await desktop.waitForTimeout(300);
-  await shot(desktop, SHOTS.desktopIntegrationsSkills);
-
-  const deleteSkillResponse = desktop.waitForResponse((r) => /\/api\/integrations\/skills\/[^/]+$/.test(new URL(r.url()).pathname) && r.request().method() === "DELETE", { timeout: 8000 });
-  await qaSkillRow.locator(".skill-row-actions .btn", { hasText: "Remove" }).click();
-  await deleteSkillResponse;
-  await desktop.waitForFunction(() => ![...document.querySelectorAll(".skill-row")].some((el) => el.textContent?.includes("QA Upload Skill")), null, { timeout: 8000 });
-  const skillRemovedDisk = !uploadedSkill.slug || !fs.existsSync(path.join(process.cwd(), ".agents", "skills", uploadedSkill.slug));
-
-  // MCP Hub & Apps tab: catalog, custom server modal, masked secrets, permissions.
-  await desktop.locator('.int-tab[data-tab="hub"]').click();
-  await desktop.waitForSelector(".add-mcp-btn", { timeout: 8000 });
-  await desktop.waitForSelector(".catalog-card", { timeout: 8000 });
-  await desktop.waitForTimeout(400);
-  const hubBase = await desktop.evaluate(() => ({
-    tabActive: document.querySelector('.int-tab[data-tab="hub"]')?.classList.contains("active") === true,
-    catalogCards: document.querySelectorAll(".catalog-card").length,
-    githubCatalog: Boolean(document.querySelector('.catalog-card[data-connector="github"]')),
-    servers: document.querySelectorAll(".hub-server-card").length,
-    toolSearchCard: Boolean(document.querySelector(".tool-search-card")),
-    overflowX: document.documentElement.scrollWidth - window.innerWidth,
-  }));
-
-  // Progressive tool search over the internal server's exposed tools.
-  await desktop.locator('input[aria-label="Search MCP tools"]').fill("meeting");
-  await desktop.locator(".tool-search-card .btn", { hasText: "Search" }).click();
-  await desktop.waitForSelector(".tool-search-meta", { timeout: 8000 });
-  await desktop.waitForTimeout(300);
-  const toolSearchInfo = await desktop.evaluate(() => ({
-    meta: document.querySelector(".tool-search-meta")?.textContent?.trim() ?? "",
-    hits: document.querySelectorAll(".tool-hit").length,
-  }));
-
+  // Add Custom MCP modal (from top gate bar), verify masked secrets & permissions in Installed tab.
   await desktop.locator(".add-mcp-btn").click();
   await desktop.waitForSelector(".glass-modal", { timeout: 5000 });
   await desktop.waitForTimeout(350);
@@ -953,10 +897,6 @@ try {
     const summary = await fetch("/api/integrations/summary").then((r) => r.json());
     return (summary.mcp_servers ?? []).find((item) => item.name === "QA Hub Server")?.permissions?.cto ?? null;
   });
-  await qaHubCard.scrollIntoViewIfNeeded();
-  await desktop.waitForTimeout(400);
-  await shot(desktop, SHOTS.desktopIntegrationsHub);
-
   const mcpDeleteResponse = desktop.waitForResponse((r) => /\/api\/integrations\/mcp\/\d+$/.test(new URL(r.url()).pathname) && r.request().method() === "DELETE", { timeout: 8000 });
   await qaHubCard.locator('.hub-server-actions button[aria-label^="Delete MCP server"]').click();
   await mcpDeleteResponse;
@@ -967,6 +907,55 @@ try {
       && !document.querySelector('.hub-server-card[data-mcp-server="QA Hub Server"]');
   });
 
+  // Apps & MCP Hub tab: deduplicated 1,000+ catalog, search, category pills, logos, 1-click connect.
+  await desktop.locator('.int-tab[data-tab="hub"]').click();
+  await desktop.waitForSelector(".catalog-card", { timeout: 10000 });
+  await desktop.waitForFunction(() => {
+    const imgs = [...document.querySelectorAll(".integrations-view .catalog-card img.brand-logo-app")];
+    return imgs.length >= 10 && imgs.every((img) => img.complete && img.naturalWidth > 0);
+  }, null, { timeout: 12000 }).catch(() => {});
+  await desktop.waitForTimeout(450);
+  const hubBase = await desktop.evaluate(() => {
+    const imgs = [...document.querySelectorAll(".integrations-view .catalog-card img.brand-logo-app")];
+    return {
+      tabActive: document.querySelector('.int-tab[data-tab="hub"]')?.classList.contains("active") === true,
+      catalogCards: document.querySelectorAll(".catalog-card").length,
+      countLabel: document.querySelector("[data-catalog-count]")?.textContent?.trim() ?? "",
+      categoryPills: document.querySelectorAll(".cat-pill").length,
+      githubCatalog: Boolean(document.querySelector('.catalog-card[data-connector="github"]')),
+      toolSearchCard: Boolean(document.querySelector(".tool-search-card")),
+      brandLogos: imgs.length,
+      brandLogosBroken: imgs.filter((img) => !img.complete || img.naturalWidth <= 0).length,
+      nativeSelects: document.querySelectorAll(".integrations-view select").length,
+      overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  await shot(desktop, SHOTS.desktopIntegrationsHub);
+
+  // Instant FTS5 search, category pill, and No Key filter.
+  const searchInput = desktop.locator('input[aria-label="Search apps and MCP servers"]');
+  await searchInput.fill("linear");
+  await desktop.waitForFunction(() => document.querySelectorAll('.catalog-card[data-connector="linear"]').length === 1, null, { timeout: 8000 });
+  await searchInput.fill("");
+  await desktop.waitForFunction(() => document.querySelectorAll(".catalog-card").length >= 24, null, { timeout: 8000 });
+
+  await desktop.locator('.cat-pill[data-category-pill="Databases"]').click();
+  await desktop.waitForFunction(() => Boolean(document.querySelector('.catalog-card[data-connector="postgresql"]')), null, { timeout: 8000 });
+  const dbFilterOk = (await desktop.locator('.catalog-card[data-connector="postgresql"]').count()) === 1;
+  await desktop.locator('.cat-pill[data-category-pill="all"]').click();
+  await desktop.waitForFunction(() => document.querySelectorAll(".catalog-card").length >= 24, null, { timeout: 8000 });
+
+  // Progressive tool search over exposed tools.
+  await desktop.locator('input[aria-label="Search MCP tools"]').fill("meeting");
+  await desktop.locator(".tool-search-card .btn", { hasText: "Search" }).click();
+  await desktop.waitForSelector(".tool-search-meta", { timeout: 8000 });
+  await desktop.waitForTimeout(300);
+  const toolSearchInfo = await desktop.evaluate(() => ({
+    meta: document.querySelector(".tool-search-meta")?.textContent?.trim() ?? "",
+    hits: document.querySelectorAll(".tool-hit").length,
+  }));
+
+  // Connect modal on GitHub (requires credential).
   const githubCard = desktop.locator('.catalog-card[data-connector="github"]');
   await githubCard.scrollIntoViewIfNeeded();
   await githubCard.locator(".catalog-actions .btn").first().click();
@@ -984,6 +973,99 @@ try {
   });
   await desktop.locator('.glass-modal .icon-btn[aria-label^="Close "]').click();
   await desktop.waitForFunction(() => !document.querySelector(".glass-modal"), null, { timeout: 5000 });
+
+  // 1-click connect on zero-config Playwright app (via No Key filter + search), verify in Installed + Try Tool drawer, then disconnect cleanly.
+  await desktop.locator('.filter-chip[data-kind-filter="nokey"]').click();
+  await desktop.locator('input[aria-label="Search apps and MCP servers"]').fill("playwright");
+  const pwCard = desktop.locator('.catalog-card[data-connector="playwright"]');
+  await pwCard.waitFor({ timeout: 8000 });
+  await pwCard.scrollIntoViewIfNeeded();
+  const pwConnectRes = desktop.waitForResponse((r) => new URL(r.url()).pathname === "/api/integrations/connect/playwright" && r.request().method() === "POST", { timeout: 8000 });
+  await pwCard.locator(".catalog-connect-btn").click();
+  await pwConnectRes;
+  await desktop.waitForFunction(() => Boolean(document.querySelector('.catalog-card[data-connector="playwright"].installed')), null, { timeout: 8000 });
+  await desktop.locator('input[aria-label="Search apps and MCP servers"]').fill("");
+  await desktop.locator('.filter-chip[data-kind-filter="all"]').click();
+  await desktop.waitForFunction(() => document.querySelectorAll(".catalog-card").length >= 24, null, { timeout: 8000 });
+  await desktop.locator('.int-tab[data-tab="installed"]').click();
+  const pwInstalled = desktop.locator('.installed-card[data-install-kind="app"][data-install-name="playwright"]');
+  await pwInstalled.waitFor({ timeout: 8000 });
+  await pwInstalled.locator(".btn", { hasText: "Try Tool" }).click();
+  await desktop.waitForSelector(".int-tools-drawer .try-tool-panel", { timeout: 5000 });
+  await desktop.locator('.int-tools-drawer .int-tools-head button[aria-label="Close tools drawer"]').click();
+  await desktop.waitForFunction(() => !document.querySelector(".int-tools-drawer"), null, { timeout: 5000 });
+  const pwDisconnectRes = desktop.waitForResponse((r) => new URL(r.url()).pathname === "/api/integrations/connect/playwright" && r.request().method() === "DELETE", { timeout: 8000 });
+  await pwInstalled.locator('button[aria-label="Disconnect Playwright"]').click();
+  await pwDisconnectRes;
+  await desktop.waitForFunction(() => !document.querySelector('.installed-card[data-install-name="playwright"]'), null, { timeout: 8000 });
+  const oneClickOk = true;
+
+  // Skills tab: upload a real SKILL.md, verify lock hashing, then clean it up.
+  await desktop.locator('.int-tab[data-tab="skills"]').click();
+  await desktop.waitForSelector(".skill-dropzone", { timeout: 8000 });
+  await desktop.waitForSelector(".skill-row", { timeout: 8000 });
+  await desktop.waitForTimeout(400);
+  const skillsBase = await desktop.evaluate(() => ({
+    tabActive: document.querySelector('.int-tab[data-tab="skills"]')?.classList.contains("active") === true,
+    rows: document.querySelectorAll(".skill-row").length,
+    dropzone: Boolean(document.querySelector(".skill-dropzone")),
+    installDisabledEmpty: document.querySelector(".install-skill-btn")?.disabled === true,
+    fileInput: Boolean(document.querySelector(".skill-file-input")),
+    githubPlaceholder: document.querySelector('input[aria-label="GitHub repo or raw SKILL.md URL"]')?.getAttribute("placeholder") ?? "",
+    overflowX: document.documentElement.scrollWidth - window.innerWidth,
+  }));
+  await desktop.locator('input[aria-label="GitHub repo or raw SKILL.md URL"]').fill("owner/repo");
+  const installEnabledWithValue = await desktop.locator(".install-skill-btn").isEnabled();
+  await desktop.locator('input[aria-label="GitHub repo or raw SKILL.md URL"]').fill("");
+  const installDisabledAfterClear = !(await desktop.locator(".install-skill-btn").isEnabled());
+
+  const qaSkillFile = path.join(os.tmpdir(), "orx-qa-skill-SKILL.md");
+  fs.writeFileSync(
+    qaSkillFile,
+    "---\nname: QA Upload Skill\ndescription: Real upload from Playwright QA.\n---\n\n# QA Upload Skill\n\nVerifies upload, SHA-256 hashing, and skills-lock.json.\n",
+    "utf8",
+  );
+  await desktop.locator(".skill-file-input").setInputFiles(qaSkillFile);
+  const qaSkillRow = desktop.locator(".skill-row", { hasText: "QA Upload Skill" });
+  await qaSkillRow.waitFor({ timeout: 12000 });
+  await desktop.waitForTimeout(450);
+  const uploadedSkill = await desktop.evaluate(async () => {
+    const row = [...document.querySelectorAll(".skill-row")].find((el) => el.textContent?.includes("QA Upload Skill"));
+    const summary = await fetch("/api/integrations/summary").then((r) => r.json());
+    const skill = (summary.skills ?? []).find((item) => item.slug === row?.getAttribute("data-skill"));
+    return {
+      slug: row?.getAttribute("data-skill") ?? null,
+      lockVerifiedChip: Boolean([...row.querySelectorAll(".meta-chip")].find((el) => el.textContent?.trim() === "lock verified")),
+      sha256Shown: row?.textContent?.includes("sha256") === true,
+      apiSlug: skill?.slug ?? null,
+      apiLocked: Boolean(skill?.locked),
+      apiShaMatchesLock: Boolean(skill?.sha256 && skill?.locked_sha256 === skill?.sha256),
+      overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  const lockPath = path.join(process.cwd(), "skills-lock.json");
+  const lockExists = fs.existsSync(lockPath);
+  let lockHasEntry = false;
+  if (lockExists) {
+    try {
+      const lock = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+      const entries = lock.skills ?? lock;
+      lockHasEntry = Boolean(entries && uploadedSkill.slug && entries[uploadedSkill.slug]);
+    } catch (_) {
+      lockHasEntry = false;
+    }
+  }
+  const skillInstalledDisk = Boolean(uploadedSkill.slug)
+    && fs.existsSync(path.join(process.cwd(), ".agents", "skills", uploadedSkill.slug, "SKILL.md"));
+  await desktop.locator(".skills-top").scrollIntoViewIfNeeded();
+  await desktop.waitForTimeout(300);
+  await shot(desktop, SHOTS.desktopIntegrationsSkills);
+
+  const deleteSkillResponse = desktop.waitForResponse((r) => /\/api\/integrations\/skills\/[^/]+$/.test(new URL(r.url()).pathname) && r.request().method() === "DELETE", { timeout: 8000 });
+  await qaSkillRow.locator(".skill-row-actions .btn", { hasText: "Remove" }).click();
+  await deleteSkillResponse;
+  await desktop.waitForFunction(() => ![...document.querySelectorAll(".skill-row")].some((el) => el.textContent?.includes("QA Upload Skill")), null, { timeout: 8000 });
+  const skillRemovedDisk = !uploadedSkill.slug || !fs.existsSync(path.join(process.cwd(), ".agents", "skills", uploadedSkill.slug));
 
   // Stability / anti-jitter: sample bounding boxes over live polling cycles across pages.
   const jitter = {};
@@ -1018,10 +1100,19 @@ try {
   await desktop.locator('.desktop-rail .rail-btn[aria-label="Integrations"]').click();
   await desktop.waitForSelector(".installed-card", { timeout: 10000 });
   jitter.integrations = await measureJitter(desktop, [
+    '.mcp-gate-bar',
     '.installed-card',
     '.int-tabs',
     '.drawer.open .metric-block',
     '.drawer.open .stat-cell',
+  ]);
+  await desktop.locator('.int-tab[data-tab="hub"]').click();
+  await desktop.waitForSelector('.catalog-card[data-connector="github"]', { timeout: 10000 });
+  jitter.integrationsHub = await measureJitter(desktop, [
+    '.mcp-gate-bar',
+    '.catalog-card[data-connector="github"]',
+    '.cat-pill-bar',
+    '.drawer.open .metric-block',
   ]);
   await desktop.locator('.desktop-rail .rail-btn[aria-label="New thread"]').click();
   await desktop.waitForSelector(".home .hero-logo", { timeout: 10000 });
@@ -1051,6 +1142,7 @@ try {
   };
   report.desktop.integrations = {
     installed: integrationsInstalled,
+    connectAgents: connectAgentsInfo,
     inspect: inspectInfo,
     skillsBase,
     installEnabledWithValue,
@@ -1061,6 +1153,8 @@ try {
     skillInstalledDisk,
     skillRemovedDisk,
     hubBase,
+    dbFilterOk,
+    oneClickOk,
     toolSearch: toolSearchInfo,
     mcpModal: mcpModalBase,
     mcpTransportMenu,
@@ -1329,17 +1423,22 @@ try {
   await shot(mobile, SHOTS.mobileIntegrationsSkills);
 
   await mobile.locator('.int-tab[data-tab="hub"]').click();
-  await mobile.waitForSelector(".add-mcp-btn", { timeout: 8000 });
   await mobile.waitForSelector(".catalog-card", { timeout: 8000 });
+  await mobile.waitForFunction(() => {
+    const imgs = [...document.querySelectorAll(".integrations-view .catalog-card img.brand-logo-app")];
+    return imgs.length >= 10 && imgs.every((img) => img.complete && img.naturalWidth > 0);
+  }, null, { timeout: 10000 }).catch(() => {});
   await mobile.waitForTimeout(450);
   const mobileIntegrationsHub = await mobile.evaluate(() => {
-    const clipped = [...document.querySelectorAll(".integrations-view .catalog-card, .integrations-view .hub-server-card, .integrations-view .tool-search-card")].filter((el) => {
+    const clipped = [...document.querySelectorAll(".integrations-view .catalog-card, .integrations-view .mcp-gate-bar, .integrations-view .tool-search-card")].filter((el) => {
       const r = el.getBoundingClientRect();
       return r.width > 0 && (r.right > window.innerWidth + 1 || r.left < -1);
     }).length;
+    const imgs = [...document.querySelectorAll(".integrations-view .catalog-card img.brand-logo-app")];
     return {
       catalogCards: document.querySelectorAll(".catalog-card").length,
       toolSearch: Boolean(document.querySelector(".tool-search-card")),
+      brandLogosBroken: imgs.filter((img) => !img.complete || img.naturalWidth <= 0).length,
       clipped,
       overflowX: document.documentElement.scrollWidth - window.innerWidth,
     };
@@ -1524,15 +1623,29 @@ try {
     && cleanupProviders.groqKeyCountAfter === 0
     && cleanupProviders.groqConfiguredAfter === false;
   const integrationsOk = integrationsInstalled.railActive === true
+    && integrationsInstalled.gateBar === true
+    && integrationsInstalled.gateUrl.endsWith("/mcp")
+    && integrationsInstalled.gateKey.startsWith("orx_")
+    && integrationsInstalled.connectAgentsBtn === true
+    && integrationsInstalled.syncCatalogBtn === true
+    && integrationsInstalled.addCustomMcpBtn === true
+    && integrationsInstalled.freeLlmapiBranding === false
     && integrationsInstalled.tabs.length === 3
     && integrationsInstalled.tabs[0]?.key === "installed"
     && integrationsInstalled.tabs[0]?.active === true
+    && integrationsInstalled.tabs[1]?.key === "hub"
+    && integrationsInstalled.tabs[2]?.key === "skills"
     && integrationsInstalled.filters === 4
     && integrationsInstalled.installedCards >= 1
     && integrationsInstalled.installedKinds.mcp >= 1
     && integrationsInstalled.summaryChips >= 4
     && integrationsInstalled.nativeSelects === 0
     && integrationsInstalled.overflowX <= 0
+    && connectAgentsInfo.cards === 8
+    && connectAgentsInfo.brandLogos === 8
+    && connectAgentsInfo.brandLogosBroken === 0
+    && connectAgentsInfo.inViewport === true
+    && connectAgentsInfo.overflowX <= 0
     && inspectInfo.open === true
     && inspectInfo.tools >= 1
     && inspectInfo.inViewport === true
@@ -1556,10 +1669,16 @@ try {
     && skillInstalledDisk === true
     && skillRemovedDisk === true
     && hubBase.tabActive === true
-    && hubBase.catalogCards >= 11
+    && hubBase.catalogCards >= 24
+    && hubBase.categoryPills >= 8
+    && hubBase.brandLogos >= 10
+    && hubBase.brandLogosBroken === 0
     && hubBase.githubCatalog === true
     && hubBase.toolSearchCard === true
+    && hubBase.nativeSelects === 0
     && hubBase.overflowX <= 0
+    && dbFilterOk === true
+    && oneClickOk === true
     && /matched of/.test(toolSearchInfo.meta)
     && mcpModalBase.title === "Add Custom MCP"
     && mcpModalBase.nativeSelects === 0
@@ -1625,7 +1744,8 @@ try {
     && mobileIntegrationsSkills.rows >= 1
     && mobileIntegrationsSkills.clipped === 0
     && mobileIntegrationsSkills.overflowX <= 0
-    && mobileIntegrationsHub.catalogCards >= 11
+    && mobileIntegrationsHub.catalogCards >= 24
+    && mobileIntegrationsHub.brandLogosBroken === 0
     && mobileIntegrationsHub.toolSearch === true
     && mobileIntegrationsHub.clipped === 0
     && mobileIntegrationsHub.overflowX <= 0;

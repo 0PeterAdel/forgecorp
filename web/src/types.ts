@@ -612,6 +612,7 @@ export interface IntegrationsSummary {
   mcp_servers: McpServerInfo[];
   skills: SkillInfo[];
   apps: AppConnectorInfo[];
+  connections?: IntegrationConnection[];
   extensions: IntegrationExtension[];
   roles: Array<{ name: string; display_name: string }>;
   internal: {
@@ -630,6 +631,9 @@ export interface IntegrationsSummary {
     skills: number;
     apps: number;
     extensions: number;
+    connections?: number;
+    connected_tools?: number;
+    catalog_total?: number;
     installed_total: number;
   };
   timestamp: string;
@@ -649,4 +653,117 @@ export interface McpProbeResult {
   server?: { name: string; version: string };
   protocol_version?: string | null;
   tools: McpToolInfo[];
+}
+
+
+/* --------------------------------------------- unified MCP gateway & app catalog */
+export interface CatalogAuthField {
+  key: string;
+  label: string;
+  placeholder?: string;
+  required?: boolean;
+  secret?: boolean;
+  help_url?: string;
+}
+
+export interface CatalogToolPreview {
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+}
+
+export interface CatalogAppItem {
+  slug: string;
+  name: string;
+  description: string;
+  category: string;
+  kind: "mcp_stdio" | "mcp_http" | "rest_spec" | string;
+  auth_type: "none" | "api_key" | "bearer" | "oauth2" | "env_vars" | string;
+  auth_fields: CatalogAuthField[];
+  transport_config: Record<string, unknown>;
+  tools_preview: CatalogToolPreview[];
+  source_tags: string[];
+  logo_slug: string;
+  logo_url?: string;
+  homepage_url?: string;
+  docs_url?: string;
+  featured: boolean;
+  popularity_rank: number;
+  connected: boolean;
+  installed: boolean;
+  connection?: {
+    slug: string;
+    enabled: boolean;
+    status: string;
+    tool_count: number;
+    last_tested_at?: string | null;
+  };
+}
+
+export interface IntegrationConnection {
+  slug: string;
+  id: string;
+  name: string;
+  category: string;
+  description?: string;
+  kind: string;
+  auth_type: string;
+  logo_slug?: string;
+  enabled: boolean;
+  status: string;
+  last_tested_at?: string | null;
+  last_error?: string | null;
+  tools: McpToolInfo[];
+  tool_count: number;
+  config?: Record<string, string>;
+  config_fields?: string[];
+  role_permissions: Record<string, string>;
+  permissions?: Record<string, string>;
+  connected_at?: string;
+  updated_at?: string;
+}
+
+export interface IntegrationCatalogResponse {
+  items: CatalogAppItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  has_more: boolean;
+  categories_with_counts: Array<{ category: string; count: number }>;
+  counts: { all: number; featured: number; no_key: number; mcp: number; rest: number };
+  source_stats: Record<string, number>;
+  connected_count: number;
+  connectors: AppConnectorInfo[];
+  extensions: IntegrationExtension[];
+  auth_types: string[];
+  transports: string[];
+}
+
+export interface GatewaySnippet {
+  slug: string;
+  name: string;
+  ui: string;
+  config: string;
+  docs_url: string;
+}
+
+export interface GatewayInfo {
+  mcp_url: string;
+  auth_headers: string[];
+  masked_key: string;
+  key_revealed?: boolean;
+  mode: string;
+  meta_tools: string[];
+  connected_apps: number;
+  connected_tools: number;
+  connections: Array<{ slug: string; name: string; kind: string; enabled: boolean; status: string; tool_count: number }>;
+  snippets: GatewaySnippet[];
+  connected_agents: string[];
+  active_agents?: Array<{
+    agent_slug: string;
+    last_seen_at?: string | null;
+    request_count: number;
+    last_model?: string | null;
+  }>;
+  timestamp: string;
 }

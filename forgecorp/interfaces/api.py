@@ -17,7 +17,7 @@ from typing import Any
 
 import yaml
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StrictBool
 
@@ -26,6 +26,8 @@ from forgecorp.cli import detect_tools, probe_freellmapi
 from forgecorp.core.db import Database, Task, iso, parse_iso, utcnow
 from forgecorp.core.secrets import SecretBox, mask_secret
 from forgecorp.env import load_dotenv
+from forgecorp.integrations import catalog as integration_catalog
+from forgecorp.integrations import catalog_sync, executor as integration_executor, mcp_gateway
 from forgecorp.mcp_hub import connector_hub
 from forgecorp.mcp_hub import skills_store
 from forgecorp.interfaces.meeting_compiler import (
@@ -298,6 +300,24 @@ class ConnectorPatch(BaseModel):
     enabled: StrictBool
 
 
+class AppConnectRequest(BaseModel):
+    credentials: dict[str, str] = Field(default_factory=dict)
+    config: dict[str, str] = Field(default_factory=dict)
+    env: dict[str, str] = Field(default_factory=dict)
+    enabled: bool = True
+
+
+class AppConnectionPatch(BaseModel):
+    enabled: StrictBool | None = None
+    role_permissions: dict[str, str] | None = None
+
+
+class ConnectionToolCall(BaseModel):
+    tool_name: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    role: str | None = None
+
+
 class ConnectionManager:
     def __init__(self) -> None:
         self.active: list[WebSocket] = []
@@ -445,6 +465,10 @@ def create_app(
     try:
         unified_gateway.ensure_unified_key(database, secret_box)
     except Exception:  # noqa: BLE001 - key seeding must never block startup
+        pass
+    try:
+        integration_catalog.ensure_seeded(database)
+    except Exception:  # noqa: BLE001 - bundled catalog seeding must never block startup
         pass
 
     def _router_settings() -> dict[str, Any]:
@@ -2216,7 +2240,10 @@ def create_app(
     def _integrations_summary() -> dict[str, Any]:
         servers = [_public_mcp_server(item) for item in database.list_mcp_servers()]
         skills = skills_store.list_skills(skills_root, skills_lock_path)
-        apps = _installed_apps()
+        legacy_apps = _installed_apps()
+        connections = [_public_connection(item) for item in database.list_connections()]
+        seen_conn = {item["slug"] for item in connections}
+        apps = connections + [item for item in legacy_apps if item["id"] not in seen_conn]
         extensions = connector_hub.scan_extensions(repo)
         internal = InternalMCP(database)
         internal_tools = internal.list_tools()
@@ -2226,6 +2253,7 @@ def create_app(
             "mcp_servers": servers,
             "skills": skills,
             "apps": apps,
+            "connections": connections,
             "extensions": extensions,
             "roles": [
                 {"name": name, "display_name": role.display_name} for name, role in registry.roles.items()
@@ -2246,6 +2274,9 @@ def create_app(
                 "skills": len(skills),
                 "apps": len(apps),
                 "extensions": len(extensions),
+                "connections": len(connections),
+                "connected_tools": sum(item["tool_count"] for item in connections),
+                "catalog_total": database.count_catalog(),
                 "installed_total": len(servers) + len(skills) + len(apps),
             },
             "timestamp": iso(utcnow()),
@@ -2478,14 +2509,205 @@ def create_app(
         database.audit("integrations.skill_removed", actor="human", target=name)
         return {"deleted": True, "name": name}
 
+
+    def _public_connection(connection: dict[str, Any]) -> dict[str, Any]:
+        entry = database.get_catalog_item(connection["slug"])
+        logo_slug = (entry or {}).get("logo_slug") or connection["slug"]
+        tools = connection.get("discovered_tools") or []
+        preview = connection.get("credential_preview") or {}
+        perms = {name: "read" for name in registry.roles}
+        perms.update({role: access for role, access in (connection.get("role_permissions") or {}).items() if role in registry.roles})
+        return {
+            "slug": connection["slug"],
+            "id": connection["slug"],
+            "name": connection.get("name") or (entry or {}).get("name") or connection["slug"],
+            "category": connection.get("category") or (entry or {}).get("category") or "General",
+            "description": (entry or {}).get("description") or "",
+            "kind": connection.get("kind") or (entry or {}).get("kind") or "mcp_stdio",
+            "auth_type": connection.get("auth_type") or (entry or {}).get("auth_type") or "none",
+            "logo_slug": logo_slug,
+            "enabled": bool(connection.get("enabled")),
+            "status": connection.get("status") or "connected",
+            "last_tested_at": connection.get("last_tested_at"),
+            "last_error": connection.get("last_error"),
+            "tools": tools,
+            "tool_count": len(tools),
+            "config": preview,
+            "config_fields": sorted(preview.keys()),
+            "role_permissions": perms,
+            "permissions": perms,
+            "connected_at": connection.get("created_at"),
+            "updated_at": connection.get("updated_at"),
+        }
+
+    def _gateway() -> mcp_gateway.UnifiedMCPGateway:
+        return mcp_gateway.UnifiedMCPGateway(database, secret_box, registry.roles)
+
     @app.get("/api/integrations/catalog")
-    async def integrations_catalog() -> dict[str, Any]:
+    async def integrations_catalog(
+        q: str = "",
+        category: str = "",
+        kind: str = "",
+        auth_type: str = "",
+        connected_only: bool = False,
+        page: int = 1,
+        page_size: int = 24,
+    ) -> dict[str, Any]:
+        payload = integration_catalog.query_catalog(
+            database, q=q, category=category, kind=kind, auth_type=auth_type,
+            connected_only=connected_only, page=page, page_size=page_size,
+        )
         return {
             "connectors": connector_hub.connector_catalog(database),
             "extensions": connector_hub.scan_extensions(repo),
             "auth_types": ["API Key", "OAuth", "Local stdio", "None"],
             "transports": list(connector_hub.TRANSPORTS),
+            **payload,
         }
+
+    @app.post("/api/integrations/catalog/sync")
+    async def sync_integrations_catalog() -> dict[str, Any]:
+        result = await asyncio.to_thread(catalog_sync.sync_catalog, database)
+        database.audit("integrations.catalog_synced", actor="human", target="catalog",
+                       detail={"mode": result.get("mode"), "synced": result.get("synced"), "total": result.get("total")})
+        return result
+
+    @app.get("/api/integrations/gateway-info")
+    async def integrations_gateway_info(request: Request, reveal: bool = False) -> dict[str, Any]:
+        row = unified_gateway.ensure_unified_key(database, secret_box)
+        masked = row.get("masked_key") or ""
+        display_key = unified_gateway.reveal_unified_key(database, secret_box)[0] if reveal else masked
+        root = str(request.base_url).rstrip("/")
+        return mcp_gateway.gateway_info_payload(
+            database, secret_box, root, masked, registry.roles, display_key=display_key,
+        )
+
+    @app.post("/api/integrations/connect/{slug}", status_code=201)
+    async def connect_catalog_app(slug: str, payload: AppConnectRequest) -> dict[str, Any]:
+        clean = slug.strip().lower()
+        if not clean or any(ch not in "abcdefghijklmnopqrstuvwxyz0123456789-_" for ch in clean):
+            raise HTTPException(status_code=400, detail="invalid app slug")
+        entry = database.get_catalog_item(clean)
+        if entry is None:
+            raise HTTPException(status_code=404, detail=f"Unknown catalog app: {clean}")
+        existing_connection = database.get_connection(clean)
+        existing_creds = (
+            integration_executor.open_credentials(secret_box, str(existing_connection.get("encrypted_credentials") or ""))
+            if existing_connection else {}
+        )
+        incoming = {
+            **{str(k): str(v) for k, v in payload.config.items() if str(v).strip()},
+            **{str(k): str(v) for k, v in payload.credentials.items() if str(v).strip()},
+            **{str(k): str(v) for k, v in payload.env.items() if str(v).strip()},
+        }
+        credentials = {**existing_creds, **incoming}
+        missing = integration_executor.validate_credentials(entry, credentials)
+        if missing:
+            raise HTTPException(status_code=400, detail=f"Missing required credentials: {', '.join(missing)}")
+        discovery = await integration_executor.discover_tools(entry, credentials, live=False)
+        tools = discovery.get("tools") or []
+        now = iso(utcnow())
+        role_permissions = (
+            existing_connection.get("role_permissions")
+            if existing_connection and existing_connection.get("role_permissions")
+            else {name: "read" for name in registry.roles}
+        )
+        saved = database.upsert_connection(
+            clean,
+            str(entry.get("name") or clean),
+            category=str(entry.get("category") or "General"),
+            kind=str(entry.get("kind") or "mcp_stdio"),
+            auth_type=str(entry.get("auth_type") or "none"),
+            encrypted_credentials=integration_executor.seal_credentials(secret_box, credentials),
+            credential_preview=integration_executor.mask_credentials(credentials),
+            transport_override={},
+            enabled=payload.enabled,
+            status="connected" if discovery.get("ok") else "error",
+            last_tested_at=now,
+            last_error=discovery.get("error"),
+            discovered_tools=tools,
+            role_permissions=role_permissions,
+        )
+        database.audit("integrations.app_connected", actor="human", target=clean,
+                       detail={"kind": entry.get("kind"), "tools": len(tools), "fields": sorted(credentials.keys())})
+        public = _public_connection(saved)  # type: ignore[arg-type]
+        return {"connection": public, "connector": public, "discovered_tools": len(tools), "discovery_mode": discovery.get("mode")}
+
+    @app.patch("/api/integrations/connect/{slug}")
+    async def patch_catalog_connection(slug: str, payload: AppConnectionPatch) -> dict[str, Any]:
+        current = database.get_connection(slug)
+        if current is None:
+            raise HTTPException(status_code=404, detail=f"App not connected: {slug}")
+        fields: dict[str, Any] = {}
+        if payload.enabled is not None:
+            fields["enabled"] = bool(payload.enabled)
+            fields["status"] = "connected" if payload.enabled else "disabled"
+        if payload.role_permissions is not None:
+            if not payload.role_permissions:
+                raise HTTPException(status_code=400, detail="no permissions provided")
+            merged = dict(current.get("role_permissions") or {})
+            for role, access in payload.role_permissions.items():
+                if registry.roles and role not in registry.roles:
+                    raise HTTPException(status_code=400, detail=f"Unknown role: {role}")
+                if access not in {"none", "read", "write"}:
+                    raise HTTPException(status_code=400, detail="access must be none, read, or write")
+                merged[role] = access
+            fields["role_permissions"] = merged
+        saved = database.patch_connection(slug, **fields)
+        if saved is None:
+            raise HTTPException(status_code=404, detail=f"App not connected: {slug}")
+        database.audit("integrations.app_updated", actor="human", target=slug,
+                       detail={"fields": sorted(fields.keys())})
+        return {"connection": _public_connection(saved), "connector": _public_connection(saved)}
+
+    @app.delete("/api/integrations/connect/{slug}")
+    async def disconnect_catalog_connection(slug: str) -> dict[str, Any]:
+        if not database.delete_connection(slug):
+            raise HTTPException(status_code=404, detail=f"App not connected: {slug}")
+        database.audit("integrations.app_disconnected", actor="human", target=slug)
+        return {"deleted": True, "slug": slug, "id": slug}
+
+    @app.post("/api/integrations/connect/{slug}/test")
+    async def test_catalog_connection(slug: str) -> dict[str, Any]:
+        current = database.get_connection(slug)
+        if current is None:
+            raise HTTPException(status_code=404, detail=f"App not connected: {slug}")
+        entry = database.get_catalog_item(slug) or {
+            "slug": slug, "name": current.get("name"), "kind": current.get("kind"),
+            "auth_type": current.get("auth_type"), "transport_config": {}, "tools_preview": current.get("discovered_tools") or [],
+        }
+        credentials = integration_executor.open_credentials(secret_box, str(current.get("encrypted_credentials") or ""))
+        discovery = await integration_executor.discover_tools(entry, credentials, live=False)
+        tools = discovery.get("tools") or current.get("discovered_tools") or []
+        now = iso(utcnow())
+        saved = database.patch_connection(
+            slug, status="connected" if discovery.get("ok") else "error",
+            last_tested_at=now, last_error=discovery.get("error"), discovered_tools=tools,
+        )
+        database.audit("integrations.app_tested", actor="human", target=slug,
+                       detail={"ok": bool(discovery.get("ok")), "tools": len(tools)})
+        return {
+            "ok": bool(discovery.get("ok")),
+            "tools": tools,
+            "mode": discovery.get("mode"),
+            "error": discovery.get("error"),
+            "connection": _public_connection(saved or current),
+        }
+
+    @app.post("/api/integrations/connect/{slug}/tools/call")
+    async def call_catalog_connection_tool(slug: str, payload: ConnectionToolCall) -> dict[str, Any]:
+        current = database.get_connection(slug)
+        if current is None:
+            raise HTTPException(status_code=404, detail=f"App not connected: {slug}")
+        gateway = _gateway()
+        role = payload.role if payload.role in registry.roles else gateway.default_role(payload.role)
+        result = await gateway.call_tool(slug, payload.tool_name, payload.arguments, role=role, agent_name="orx-control-plane")
+        return {"slug": slug, "role": role, **result}
+
+    @app.post("/api/integrations/connect/{slug}/permissions")
+    async def set_catalog_connection_permissions(slug: str, payload: McpPermissionsUpdate) -> dict[str, Any]:
+        return await patch_catalog_connection(slug, AppConnectionPatch(role_permissions=payload.permissions))
+
 
     @app.post("/api/integrations/catalog/{connector_id}/connect")
     async def connect_app(connector_id: str, payload: ConnectorConnect) -> dict[str, Any]:
@@ -2766,8 +2988,73 @@ def create_app(
                 await gemini.close()
             await room.close()
 
-    # ------------------------------------------------------------ internal MCP
-    app.include_router(create_mcp_router(database))
+    # ------------------------------------------- ORX unified MCP gateway (/mcp)
+    async def _mcp_sse_stream() -> Any:
+        yield f"event: endpoint\ndata: /mcp\n\n"
+        while True:
+            await asyncio.sleep(15.0)
+            yield ": ping\n\n"
+
+    def _mcp_identity(request: Request) -> tuple[str, str, str, list[str]]:
+        mode = (request.query_params.get("mode") or "progressive").strip().lower()
+        if mode not in {"progressive", "direct"}:
+            mode = "progressive"
+        apps = [part.strip().lower() for part in (request.query_params.get("apps") or "").split(",") if part.strip()]
+        role = (request.headers.get("x-orx-role") or request.query_params.get("role") or "").strip() or None
+        explicit = (request.headers.get("x-orx-agent") or "").strip()
+        if explicit:
+            agent_name = explicit[:80]
+        else:
+            headers = {key.lower(): value for key, value in request.headers.items()}
+            agent_name = provider_catalog.detect_agent_slug(headers)
+        return mode, role or "", agent_name, apps
+
+    async def _mcp_post(request: Request) -> Response:
+        _check_unified_auth(request)
+        mode, role, agent_name, apps = _mcp_identity(request)
+        try:
+            database.record_agent_connection(agent_name, "mcp")
+        except Exception:  # noqa: BLE001 - tracking must not fail an MCP request
+            pass
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001 - malformed JSON body
+            return JSONResponse(
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
+                status_code=400,
+            )
+        gateway = _gateway()
+        result = await gateway.handle_payload(
+            payload, role=role or None, agent_name=agent_name, mode=mode, apps=apps,
+        )
+        if result is None or result == []:
+            return Response(status_code=202)
+        accept = request.headers.get("accept", "")
+        if "text/event-stream" in accept and "application/json" not in accept:
+            body = json.dumps(result, ensure_ascii=False)
+            return StreamingResponse(
+                iter([f"event: message\ndata: {body}\n\n"]),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "Mcp-Session-Id": uuid.uuid4().hex},
+            )
+        return JSONResponse(result, headers={"Mcp-Session-Id": uuid.uuid4().hex})
+
+    @app.post("/mcp")
+    async def unified_mcp_post(request: Request) -> Response:
+        return await _mcp_post(request)
+
+    @app.post("/messages")
+    async def unified_mcp_messages(request: Request) -> Response:
+        return await _mcp_post(request)
+
+    @app.get("/mcp")
+    async def unified_mcp_get(request: Request) -> Response:
+        _check_unified_auth(request)
+        return StreamingResponse(
+            _mcp_sse_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "Mcp-Session-Id": uuid.uuid4().hex},
+        )
 
     # ------------------------------------------------------------------- PWA
     # Serve the built Vite bundle from web/dist with an SPA fallback so client

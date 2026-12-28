@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
@@ -302,6 +302,60 @@ CREATE TABLE IF NOT EXISTS agent_connections (
     last_model TEXT,
     updated_at TEXT NOT NULL
 );
+
+-- Schema v5: deduplicated open-source app/MCP catalog, FTS5 search, MCP connections.
+CREATE TABLE IF NOT EXISTS integration_catalog (
+    slug TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'Productivity',
+    kind TEXT NOT NULL DEFAULT 'mcp_stdio'
+        CHECK (kind IN ('mcp_stdio', 'mcp_http', 'rest_spec')),
+    auth_type TEXT NOT NULL DEFAULT 'none'
+        CHECK (auth_type IN ('none', 'api_key', 'bearer', 'oauth2', 'env_vars')),
+    auth_fields_json TEXT NOT NULL DEFAULT '[]',
+    transport_config_json TEXT NOT NULL DEFAULT '{}',
+    tools_preview_json TEXT NOT NULL DEFAULT '[]',
+    source_tags_json TEXT NOT NULL DEFAULT '[]',
+    logo_slug TEXT NOT NULL DEFAULT '',
+    logo_url TEXT NOT NULL DEFAULT '',
+    homepage_url TEXT NOT NULL DEFAULT '',
+    docs_url TEXT NOT NULL DEFAULT '',
+    featured INTEGER NOT NULL DEFAULT 0,
+    popularity_rank INTEGER NOT NULL DEFAULT 9999,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_integration_catalog_category ON integration_catalog(category, kind, featured, popularity_rank);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS integration_catalog_fts USING fts5(
+    slug UNINDEXED,
+    name,
+    description,
+    category,
+    tools_preview_json,
+    tokenize='unicode61'
+);
+
+CREATE TABLE IF NOT EXISTS integration_connections (
+    slug TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'General',
+    kind TEXT NOT NULL DEFAULT 'mcp_stdio',
+    auth_type TEXT NOT NULL DEFAULT 'none',
+    encrypted_credentials TEXT NOT NULL DEFAULT '',
+    credential_preview_json TEXT NOT NULL DEFAULT '{}',
+    transport_override_json TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'connected'
+        CHECK (status IN ('connected', 'error', 'disabled')),
+    last_tested_at TEXT,
+    last_error TEXT,
+    discovered_tools_json TEXT NOT NULL DEFAULT '[]',
+    role_permissions_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_integration_connections_enabled ON integration_connections(enabled, status);
 """
 
 
@@ -1809,3 +1863,218 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute("SELECT * FROM agent_connections ORDER BY last_seen_at DESC").fetchall()
         return [dict(row) for row in rows]
+
+    # ------------------------------------------------ app catalog (v5, FTS5)
+    @staticmethod
+    def _catalog_row(row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        for column, fallback in (
+            ("auth_fields", "[]"), ("transport_config", "{}"), ("tools_preview", "[]"), ("source_tags", "[]"),
+        ):
+            raw = item.get(f"{column}_json")
+            try:
+                item[column] = json.loads(raw) if raw else json.loads(fallback)
+            except (TypeError, ValueError):
+                item[column] = json.loads(fallback)
+        item["featured"] = bool(item.get("featured"))
+        item["popularity_rank"] = int(item.get("popularity_rank") or 9999)
+        return item
+
+    def count_catalog(self) -> int:
+        with self.connect() as conn:
+            return int(conn.execute("SELECT COUNT(*) AS c FROM integration_catalog").fetchone()["c"])
+
+    def get_catalog_item(self, slug: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM integration_catalog WHERE slug = ?", (slug,)).fetchone()
+        return self._catalog_row(row) if row else None
+
+    def upsert_catalog_items(self, items: list[dict[str, Any]]) -> int:
+        """Insert or update catalog rows and keep the FTS5 index in sync."""
+        now = iso(utcnow())
+        saved = 0
+        with self.transaction() as conn:
+            for item in items:
+                slug = str(item.get("slug") or "").strip().lower()
+                if not slug:
+                    continue
+                name = str(item.get("name") or slug)[:160]
+                description = str(item.get("description") or "")[:900]
+                category = str(item.get("category") or "Productivity")[:60]
+                kind = str(item.get("kind") or "mcp_stdio")
+                if kind not in {"mcp_stdio", "mcp_http", "rest_spec"}:
+                    kind = "mcp_stdio"
+                auth_type = str(item.get("auth_type") or "none")
+                if auth_type not in {"none", "api_key", "bearer", "oauth2", "env_vars"}:
+                    auth_type = "api_key"
+                auth_fields = item.get("auth_fields") or []
+                transport_config = item.get("transport_config") or {}
+                tools_preview = item.get("tools_preview") or []
+                source_tags = item.get("source_tags") or []
+                tools_text = " ".join(
+                    str(tool.get("name") if isinstance(tool, dict) else tool) for tool in tools_preview
+                )
+                conn.execute(
+                    """INSERT INTO integration_catalog
+                       (slug, name, description, category, kind, auth_type, auth_fields_json,
+                        transport_config_json, tools_preview_json, source_tags_json, logo_slug,
+                        logo_url, homepage_url, docs_url, featured, popularity_rank, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(slug) DO UPDATE SET
+                         name = excluded.name, description = excluded.description,
+                         category = excluded.category, kind = excluded.kind, auth_type = excluded.auth_type,
+                         auth_fields_json = excluded.auth_fields_json,
+                         transport_config_json = excluded.transport_config_json,
+                         tools_preview_json = excluded.tools_preview_json,
+                         source_tags_json = excluded.source_tags_json, logo_slug = excluded.logo_slug,
+                         logo_url = excluded.logo_url, homepage_url = excluded.homepage_url,
+                         docs_url = excluded.docs_url, featured = excluded.featured,
+                         popularity_rank = excluded.popularity_rank, updated_at = excluded.updated_at""",
+                    (
+                        slug, name, description, category, kind, auth_type,
+                        json.dumps(auth_fields, ensure_ascii=False),
+                        json.dumps(transport_config, ensure_ascii=False),
+                        json.dumps(tools_preview, ensure_ascii=False),
+                        json.dumps(list(source_tags), ensure_ascii=False),
+                        str(item.get("logo_slug") or slug)[:120],
+                        str(item.get("logo_url") or "")[:500],
+                        str(item.get("homepage_url") or "")[:500],
+                        str(item.get("docs_url") or "")[:500],
+                        int(bool(item.get("featured"))),
+                        int(item.get("popularity_rank") or 9999),
+                        now,
+                    ),
+                )
+                conn.execute("DELETE FROM integration_catalog_fts WHERE slug = ?", (slug,))
+                conn.execute(
+                    "INSERT INTO integration_catalog_fts (slug, name, description, category, tools_preview_json) VALUES (?, ?, ?, ?, ?)",
+                    (slug, name, description, category, tools_text),
+                )
+                saved += 1
+        return saved
+
+    def rebuild_catalog_fts(self) -> None:
+        with self.transaction() as conn:
+            conn.execute("DELETE FROM integration_catalog_fts")
+            rows = conn.execute("SELECT slug, name, description, category, tools_preview_json FROM integration_catalog").fetchall()
+            for row in rows:
+                try:
+                    tools = json.loads(row["tools_preview_json"] or "[]")
+                except (TypeError, ValueError):
+                    tools = []
+                tools_text = " ".join(str(tool.get("name") if isinstance(tool, dict) else tool) for tool in tools)
+                conn.execute(
+                    "INSERT INTO integration_catalog_fts (slug, name, description, category, tools_preview_json) VALUES (?, ?, ?, ?, ?)",
+                    (row["slug"], row["name"], row["description"], row["category"], tools_text),
+                )
+
+    # ------------------------------------------------ MCP app connections (v5)
+    @staticmethod
+    def _connection_row(row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        item["enabled"] = bool(item.get("enabled"))
+        for column, fallback in (
+            ("credential_preview", "{}"), ("transport_override", "{}"),
+            ("discovered_tools", "[]"), ("role_permissions", "{}"),
+        ):
+            raw = item.get(f"{column}_json")
+            try:
+                item[column] = json.loads(raw) if raw else json.loads(fallback)
+            except (TypeError, ValueError):
+                item[column] = json.loads(fallback)
+        return item
+
+    def list_connections(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM integration_connections ORDER BY name COLLATE NOCASE ASC").fetchall()
+        return [self._connection_row(row) for row in rows]
+
+    def get_connection(self, slug: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM integration_connections WHERE slug = ?", (slug,)).fetchone()
+        return self._connection_row(row) if row else None
+
+    def upsert_connection(
+        self,
+        slug: str,
+        name: str,
+        *,
+        category: str = "General",
+        kind: str = "mcp_stdio",
+        auth_type: str = "none",
+        encrypted_credentials: str = "",
+        credential_preview: dict[str, Any] | None = None,
+        transport_override: dict[str, Any] | None = None,
+        enabled: bool = True,
+        status: str = "connected",
+        last_tested_at: str | None = None,
+        last_error: str | None = None,
+        discovered_tools: list[dict[str, Any]] | None = None,
+        role_permissions: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        now = iso(utcnow())
+        existing = self.get_connection(slug) or {}
+        perms = role_permissions if role_permissions is not None else existing.get("role_permissions") or {}
+        tools = discovered_tools if discovered_tools is not None else existing.get("discovered_tools") or []
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO integration_connections
+                   (slug, name, category, kind, auth_type, encrypted_credentials, credential_preview_json,
+                    transport_override_json, enabled, status, last_tested_at, last_error,
+                    discovered_tools_json, role_permissions_json, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(slug) DO UPDATE SET
+                     name = excluded.name, category = excluded.category, kind = excluded.kind,
+                     auth_type = excluded.auth_type, encrypted_credentials = excluded.encrypted_credentials,
+                     credential_preview_json = excluded.credential_preview_json,
+                     transport_override_json = excluded.transport_override_json,
+                     enabled = excluded.enabled, status = excluded.status,
+                     last_tested_at = excluded.last_tested_at, last_error = excluded.last_error,
+                     discovered_tools_json = excluded.discovered_tools_json,
+                     role_permissions_json = excluded.role_permissions_json, updated_at = excluded.updated_at""",
+                (
+                    slug, name[:160], category[:60], kind, auth_type,
+                    encrypted_credentials,
+                    json.dumps(credential_preview or {}, ensure_ascii=False),
+                    json.dumps(transport_override or {}, ensure_ascii=False),
+                    int(bool(enabled)), status, last_tested_at, last_error,
+                    json.dumps(tools, ensure_ascii=False),
+                    json.dumps(perms, ensure_ascii=False),
+                    existing.get("created_at") or now, now,
+                ),
+            )
+        return self.get_connection(slug)  # type: ignore[return-value]
+
+    def patch_connection(self, slug: str, **fields: Any) -> dict[str, Any] | None:
+        allowed = {
+            "enabled", "status", "last_tested_at", "last_error", "discovered_tools",
+            "role_permissions", "encrypted_credentials", "credential_preview",
+            "transport_override", "name", "category", "kind", "auth_type",
+        }
+        updates: dict[str, Any] = {}
+        for key, value in fields.items():
+            if key not in allowed:
+                continue
+            if key == "enabled" and value is not None:
+                value = int(bool(value))
+            elif key == "discovered_tools":
+                key, value = "discovered_tools_json", json.dumps(value if isinstance(value, list) else [], ensure_ascii=False)
+            elif key in {"role_permissions", "credential_preview", "transport_override"}:
+                key, value = f"{key}_json", json.dumps(value if isinstance(value, dict) else {}, ensure_ascii=False)
+            updates[key] = value
+        if not updates:
+            return self.get_connection(slug)
+        updates["updated_at"] = iso(utcnow())
+        columns = ", ".join(f"{key} = ?" for key in updates)
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                f"UPDATE integration_connections SET {columns} WHERE slug = ?", (*updates.values(), slug)
+            )
+            if cursor.rowcount == 0:
+                return None
+        return self.get_connection(slug)
+
+    def delete_connection(self, slug: str) -> bool:
+        with self.transaction() as conn:
+            cursor = conn.execute("DELETE FROM integration_connections WHERE slug = ?", (slug,))
+            return cursor.rowcount == 1

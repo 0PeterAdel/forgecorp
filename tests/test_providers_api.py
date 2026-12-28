@@ -13,7 +13,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from forgecorp.core.db import Database, parse_iso, utcnow
+from forgecorp.core.db import SCHEMA_VERSION, Database, parse_iso, utcnow
 from forgecorp.core.secrets import SecretBox, mask_secret
 from forgecorp.interfaces.api import create_app
 from forgecorp.interfaces.telegram_bot import NtfyNotifier, TelegramBot
@@ -102,10 +102,11 @@ def test_schema_v2_to_v4_migration_preserves_data(tmp_path: Path) -> None:
         tables = {
             row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
-    assert version == 4
+    assert version == SCHEMA_VERSION
     assert {
         "provider_channels", "provider_keys", "mcp_servers", "mcp_role_permissions",
         "app_connectors", "orx_unified_keys", "agent_connections",
+        "integration_catalog", "integration_connections",
     } <= tables
 
 
@@ -167,7 +168,7 @@ def test_schema_v3_to_v4_upgrades_provider_tables_in_place(tmp_path: Path) -> No
     assert updated is not None and updated["rotation_strategy"] == "weighted"
     with db.connect() as conn:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-    assert version == 4
+    assert version == SCHEMA_VERSION
 
 
 # ---------------------------------------------------------------- legacy API

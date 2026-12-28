@@ -5,10 +5,13 @@ import type {
   BackendSettings,
   DiffsResponse,
   FleetInfo,
-  IntegrationCatalog,
+  IntegrationCatalogResponse,
+  IntegrationConnection,
+  GatewayInfo,
   IntegrationsSummary,
   McpInfo,
   McpProbeResult,
+  McpToolInfo,
   McpServerInfo,
   ModelsResponse,
   PlaybooksResponse,
@@ -228,7 +231,50 @@ export const getProviderAgents = (reveal = false) =>
 
 /* --------------------------------------------------------------- integrations */
 export const getIntegrationsSummary = () => api<IntegrationsSummary>("/api/integrations/summary");
-export const getIntegrationCatalog = () => api<IntegrationCatalog>("/api/integrations/catalog");
+export const getIntegrationCatalog = (params: {
+  q?: string; category?: string; kind?: string; auth_type?: string;
+  connected_only?: boolean; page?: number; page_size?: number;
+} = {}) => {
+  const query = new URLSearchParams();
+  if (params.q) query.set("q", params.q);
+  if (params.category && params.category !== "all") query.set("category", params.category);
+  if (params.kind && params.kind !== "all") query.set("kind", params.kind);
+  if (params.auth_type && params.auth_type !== "all") query.set("auth_type", params.auth_type);
+  if (params.connected_only) query.set("connected_only", "true");
+  if (params.page && params.page > 1) query.set("page", String(params.page));
+  if (params.page_size) query.set("page_size", String(params.page_size));
+  const qs = query.toString();
+  return api<IntegrationCatalogResponse>(`/api/integrations/catalog${qs ? `?${qs}` : ""}`);
+};
+export const syncIntegrationCatalog = () =>
+  api<{ ok: boolean; mode: string; synced: number; total: number; source_stats: Record<string, unknown> }>(
+    "/api/integrations/catalog/sync", { method: "POST", body: "{}" },
+  );
+export const getGatewayInfo = (reveal = false) =>
+  api<GatewayInfo>(`/api/integrations/gateway-info${reveal ? "?reveal=true" : ""}`);
+export const connectCatalogApp = (
+  slug: string,
+  payload: { credentials?: Record<string, string>; config?: Record<string, string>; env?: Record<string, string>; enabled?: boolean },
+) => api<{ connection: IntegrationConnection; connector: IntegrationConnection; discovered_tools: number; discovery_mode: string }>(
+  `/api/integrations/connect/${encodeURIComponent(slug)}`,
+  { method: "POST", body: JSON.stringify(payload) },
+);
+export const patchCatalogConnection = (slug: string, payload: { enabled?: boolean; role_permissions?: Record<string, string> }) =>
+  api<{ connection: IntegrationConnection; connector: IntegrationConnection }>(
+    `/api/integrations/connect/${encodeURIComponent(slug)}`,
+    { method: "PATCH", body: JSON.stringify(payload) },
+  );
+export const disconnectCatalogConnection = (slug: string) =>
+  api<{ deleted: boolean; slug: string }>(`/api/integrations/connect/${encodeURIComponent(slug)}`, { method: "DELETE" });
+export const testCatalogConnection = (slug: string) =>
+  api<{ ok: boolean; tools: McpToolInfo[]; mode: string; error: string | null; connection: IntegrationConnection }>(
+    `/api/integrations/connect/${encodeURIComponent(slug)}/test`, { method: "POST", body: "{}" },
+  );
+export const callCatalogConnectionTool = (slug: string, payload: { tool_name: string; arguments: Record<string, unknown>; role?: string }) =>
+  api<{ slug: string; role: string; ok: boolean; status_code: number | null; data: unknown; error: string | null; duration_ms: number }>(
+    `/api/integrations/connect/${encodeURIComponent(slug)}/tools/call`,
+    { method: "POST", body: JSON.stringify(payload) },
+  );
 export const getMcpServers = () =>
   api<{ servers: McpServerInfo[]; transports: string[]; roles: Array<{ name: string; display_name: string }> }>("/api/integrations/mcp");
 export const createMcpServer = (payload: Record<string, unknown>) =>
