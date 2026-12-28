@@ -31,6 +31,7 @@ from forgecorp.employees import (
     DEPARTMENTS as EMPLOYEE_DEPARTMENTS,
     ROLE_PACKS as EMPLOYEE_ROLE_PACKS,
     BudgetExceededError,
+    check_spend_guardrails,
     evaluate_employee_budget,
     get_role_pack,
     seed_default_employees,
@@ -2189,8 +2190,25 @@ def create_app(
         text = payload.text.strip()
         if not text:
             raise HTTPException(status_code=400, detail="text must not be empty")
+        emp = database.get_employee_by_slug(payload.role) or database.get_employee(payload.role)
+        guardrail_target = emp["slug"] if emp is not None else payload.role
+        try:
+            check_spend_guardrails(database, guardrail_target)
+        except BudgetExceededError as exc:
+            raise HTTPException(status_code=402, detail=str(exc)) from exc
         role_name = payload.role if payload.role in registry.roles else "cto"
         role_cfg = registry.roles[role_name]
+        actor_slug = emp["slug"] if emp is not None else role_name
+        display_name = (
+            (emp["name"] if emp["name"].startswith("@") else f"@{emp['name']}")
+            if emp is not None and payload.role not in registry.roles
+            else role_cfg.display_name
+        )
+        system_persona = (
+            f"{emp['title']}. {emp['soul_md'][:600]}"
+            if emp is not None and payload.role not in registry.roles and emp.get("soul_md")
+            else role_cfg.persona
+        )
         started = time.monotonic()
         model = (payload.model or "").strip() or None
         harness = (payload.harness or "").strip() or None
@@ -2204,7 +2222,7 @@ def create_app(
             messages: list[dict[str, Any]] = [{
                 "role": "system",
                 "content": (
-                    f"You are {role_cfg.display_name}, {role_cfg.persona} "
+                    f"You are {display_name}, {system_persona} "
                     "Answer the human concisely and concretely."
                 ),
             }]
@@ -2251,14 +2269,14 @@ def create_app(
         if not reply_text:
             clip = " ".join(text.split())[:400]
             reply_text = (
-                f"{role_cfg.display_name} could not reach a live model, so this is the "
+                f"{display_name} could not reach a live model, so this is the "
                 f"deterministic fallback reply: received \"{clip}\"."
             )
         latency_ms = int((time.monotonic() - started) * 1000)
-        database.audit("chat.completed", actor=role_name, target=used_channel or "fallback",
+        database.audit("chat.completed", actor=actor_slug, target=used_channel or "fallback",
                        detail={"source": source, "latency_ms": latency_ms, "error": error})
         return {
-            "reply": {"persona": role_name, "display_name": role_cfg.display_name, "text": reply_text},
+            "reply": {"persona": actor_slug, "display_name": display_name, "text": reply_text},
             "source": source,
             "channel": used_channel,
             "model": used_model,

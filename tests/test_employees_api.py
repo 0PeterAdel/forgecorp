@@ -202,3 +202,23 @@ async def test_three_layer_spend_guardrails_and_hard_stop(tmp_path: Path) -> Non
     with pytest.raises(BudgetExceededError) as exc_info:
         await router.complete("backend", [{"role": "user", "content": "hi"}])
     assert exc_info.value.scope == "company"
+
+
+def test_chat_blocks_budget_capped_hired_employee_even_when_router_offline(tmp_path: Path) -> None:
+    """POST /api/chat must enforce 402 upfront even for newly hired slugs when router=None."""
+    client, db = _make_app(tmp_path)  # router is None (offline)
+    hire_res = client.post(
+        "/api/employees",
+        json={"slug": "sec-offline-bot", "name": "Sec Offline", "title": "Auditor", "monthly_budget_usd": 5.0},
+    )
+    assert hire_res.status_code == 201
+    emp_id = hire_res.json()["employee"]["id"]
+
+    res = record_llm_spend(
+        db, emp_id, provider_slug="openai", model_id="gpt-4o",
+        prompt_tokens=100, completion_tokens=50, estimated_usd=5.0,
+    )
+    assert res["employee"]["status"] == "budget_capped"
+
+    blocked = client.post("/api/chat", json={"role": "sec-offline-bot", "text": "run audit"})
+    assert blocked.status_code == 402, blocked.text

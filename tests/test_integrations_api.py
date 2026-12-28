@@ -615,3 +615,50 @@ def test_connect_encrypts_secrets_and_gateway_meta_tools(app_env, monkeypatch) -
     assert client.delete("/api/integrations/connect/asana").status_code == 200
     assert client.delete("/api/integrations/connect/asana").status_code == 404
     assert client.get("/api/integrations/summary").json()["stats"]["connections"] == 2
+
+
+def test_skills_reject_path_traversal_inputs(app_env, tmp_path: Path, monkeypatch) -> None:
+    from forgecorp.mcp_hub import skills_store
+
+    client = app_env["client"]
+    # Upload filenames containing traversal sequences are rejected (400).
+    for bad_name in ("../../etc/passwd", "../escape.md", "..\\escape.md"):
+        resp = client.post(
+            "/api/integrations/skills/upload",
+            json={"filename": bad_name, "content_base64": _b64(SKILL_MD)},
+        )
+        assert resp.status_code == 400, f"expected 400 for {bad_name}, got {resp.status_code}"
+
+    # Frontmatter name containing traversal sequences is rejected (400).
+    bad_md = "---\nname: ../../etc/passwd\ndescription: traversal probe\n---\n\n# Bad\n"
+    resp = client.post(
+        "/api/integrations/skills/upload",
+        json={"filename": "SKILL.md", "content_base64": _b64(bad_md)},
+    )
+    assert resp.status_code == 400, f"expected 400 for traversal frontmatter, got {resp.status_code}"
+
+    # Direct store calls also reject traversal slugs/filenames and subpath escapes.
+    with pytest.raises(ValueError):
+        skills_store.slugify("../../etc/passwd")
+    with pytest.raises(ValueError):
+        skills_store.skill_upload_from_bytes("../escape.md", SKILL_MD.encode("utf-8"))
+
+    # Encoded backslash traversal hits delete/update handler and returns 400.
+    assert client.delete("/api/integrations/skills/..%5Cescape.md").status_code == 400
+    assert client.post("/api/integrations/skills/..%5Cescape/update").status_code == 400
+
+    # fetch_skill_markdown rejects a subpath that escapes the cloned directory.
+    import subprocess
+
+    def fake_resolve(_source: str) -> dict[str, str]:
+        return {"kind": "repo", "owner": "example", "repo": "skills", "subpath": "../../etc", "url": "https://github.com/example/skills"}
+
+    def fake_run(cmd, **_kwargs):  # noqa: ANN001
+        Path(cmd[-1]).mkdir(parents=True, exist_ok=True)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(skills_store, "resolve_github_source", fake_resolve)
+    monkeypatch.setattr(skills_store.subprocess, "run", fake_run)
+    with pytest.raises(ValueError, match="unsafe|traversal|subpath"):
+        skills_store.fetch_skill_markdown("https://github.com/example/skills/../../etc")
+    assert not (tmp_path / "escape.md").exists()

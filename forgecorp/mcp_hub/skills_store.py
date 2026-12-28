@@ -34,7 +34,17 @@ def utc_stamp() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _assert_no_traversal(raw: str, label: str) -> None:
+    text = str(raw or "")
+    normalized = text.replace("\\", "/")
+    if "\x00" in text or normalized.startswith("/") or ".." in Path(normalized).parts or ".." in normalized.split("/"):
+        raise ValueError(f"unsafe path traversal in {label}")
+
+
 def slugify(name: str) -> str:
+    _assert_no_traversal(name, "skill name")
+    if "/" in str(name) or "\\" in str(name):
+        raise ValueError("skill name must not contain path separators")
     slug = re.sub(r"[^a-z0-9]+", "-", str(name).strip().lower()).strip("-")
     slug = re.sub(r"-{2,}", "-", slug)[:64]
     if not slug:
@@ -323,7 +333,11 @@ def fetch_skill_markdown(source: str, *, timeout: float = 20.0) -> tuple[str, st
         except (OSError, subprocess.SubprocessError):
             dest = None  # type: ignore[assignment]
         if dest is not None and dest.is_dir():
-            base = dest / info["subpath"] if info.get("subpath") else dest
+            if info.get("subpath"):
+                _assert_no_traversal(info["subpath"], "repository subpath")
+            base = (dest / info["subpath"]).resolve() if info.get("subpath") else dest.resolve()
+            if not base.is_relative_to(dest.resolve()):
+                raise ValueError("unsafe repository subpath")
             if not base.is_dir():
                 raise ValueError("subpath not found in repository")
             files = _find_skill_files(base)
@@ -342,6 +356,10 @@ def fetch_skill_markdown(source: str, *, timeout: float = 20.0) -> tuple[str, st
 
 
 def skill_upload_from_bytes(filename: str, data: bytes) -> str:
+    if filename:
+        _assert_no_traversal(filename, "upload filename")
+        if "/" in filename or "\\" in filename:
+            raise ValueError("upload filename must not contain path separators")
     if len(data) > MAX_ZIP_BYTES:
         raise ValueError("upload is too large")
     lower = (filename or "").lower()
