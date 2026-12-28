@@ -280,61 +280,58 @@ function ProviderCard({
         )}
       </div>
 
-      <AnimatePresence initial={false}>
-        {expanded && (
-          <motion.div
-            className="prov-pool"
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-          >
-            <div className="prov-pool-head">
-              <span className="eyebrow">Multi-account pool</span>
-              <div className="prov-rotation">
-                <GlassSelect
-                  value={entry.rotation_strategy || "priority"}
-                  onChange={onRotationChange}
-                  options={ROTATION_OPTIONS}
-                  ariaLabel={`Rotation strategy for ${rotationSelectLabel}`}
-                  minWidth={190}
-                  variant="chip"
-                />
-              </div>
+      {expanded && (
+        <motion.div
+          className="prov-pool"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+        >
+          <div className="prov-pool-head">
+            <span className="eyebrow">Multi-account pool</span>
+            <div className="prov-rotation">
+              <GlassSelect
+                value={entry.rotation_strategy || "priority"}
+                onChange={onRotationChange}
+                options={ROTATION_OPTIONS}
+                ariaLabel={`Rotation strategy for ${rotationSelectLabel}`}
+                minWidth={190}
+                variant="chip"
+              />
             </div>
-            {entry.accounts.length === 0 && (
-              <p className="empty-note">
-                {entry.auth_mode === "no_key"
-                  ? entry.enabled
-                    ? "No key needed — this provider is active without an account."
-                    : "No key needed — enable this provider to activate it."
-                  : "No accounts yet. Use Add account to connect one, or paste several keys at once."}
-              </p>
-            )}
-            <div className="prov-key-list">
-              {entry.accounts.map((account) => (
-                <AccountRow
-                  key={account.id}
-                  account={account}
-                  busy={busy}
-                  result={testResults[account.id]}
-                  onTest={() => onTestAccount(account)}
-                  onToggle={() => onToggleAccount(account)}
-                  onClearCooldown={() => onClearCooldown(account)}
-                  onDelete={() => onDeleteAccount(account)}
-                />
-              ))}
+          </div>
+          {entry.accounts.length === 0 && (
+            <p className="empty-note">
+              {entry.auth_mode === "no_key"
+                ? entry.enabled
+                  ? "No key needed — this provider is active without an account."
+                  : "No key needed — enable this provider to activate it."
+                : "No accounts yet. Use Add account to connect one, or paste several keys at once."}
+            </p>
+          )}
+          <div className="prov-key-list">
+            {entry.accounts.map((account) => (
+              <AccountRow
+                key={account.id}
+                account={account}
+                busy={busy}
+                result={testResults[account.id]}
+                onTest={() => onTestAccount(account)}
+                onToggle={() => onToggleAccount(account)}
+                onClearCooldown={() => onClearCooldown(account)}
+                onDelete={() => onDeleteAccount(account)}
+              />
+            ))}
+          </div>
+          {entry.accounts.length === 0 && entry.auth_mode !== "no_key" && (
+            <div className="prov-pool-empty-action">
+              <button type="button" className="btn sm primary" onClick={onAddAccount}>
+                <Plus size={13} strokeWidth={2.1} /> Add first account
+              </button>
             </div>
-            {entry.accounts.length === 0 && entry.auth_mode !== "no_key" && (
-              <div className="prov-pool-empty-action">
-                <button type="button" className="btn sm primary" onClick={onAddAccount}>
-                  <Plus size={13} strokeWidth={2.1} /> Add first account
-                </button>
-              </div>
-            )}
-          </motion.div>
-        )}
-      </AnimatePresence>
+          )}
+        </motion.div>
+      )}
     </article>
   );
 }
@@ -594,7 +591,7 @@ export function ProvidersTab({
             </button>
           ))}
         </div>
-        <span className="prov-count-label mono">{filteredModels.length + filteredSearch.length} providers · {visibleKeys} keys</span>
+        <span className="prov-count-label mono">{filteredModels.length + filteredSearch.length} providers · {visibleKeys} {visibleKeys === 1 ? "key" : "keys"}</span>
       </div>
 
       <div className="prov-section" data-provider-section="search">

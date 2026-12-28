@@ -1496,7 +1496,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (view !== "home" && view !== "boardroom") return;
+    if (view !== "home") return;
     const el = canvasRef.current;
     if (!el) return;
     const last = messages[messages.length - 1];

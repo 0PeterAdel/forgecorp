@@ -11,8 +11,11 @@
     opacity: 0; pointer-events: none; border-width: 1px;
     transition: transform var(--duration-slow) var(--ease-drawer), opacity var(--duration-fast) ease;
   }
+  [dir="rtl"] .drawer {
+    left: 8px; right: auto; transform: translateX(calc(-100% - 24px));
+  }
   .drawer:not(.open) { width: min(380px, calc(100vw - 16px)); flex-basis: auto; }
-  .drawer.open { transform: none; opacity: 1; pointer-events: auto; }
+  .drawer.open, [dir="rtl"] .drawer.open { transform: none; opacity: 1; pointer-events: auto; }
 }
 
 .sheet-backdrop {
@@ -75,23 +78,16 @@
   .create-grid .span-2 { grid-column: span 1; }
   .kanban { grid-auto-flow: row; grid-auto-columns: auto; grid-template-columns: 1fr; overflow: visible; }
   .kcol { min-height: 66px; }
-  .floor { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; }
-  .persona { padding: 8px 2px 7px; border-radius: 13px; gap: 4px; }
-  .persona-avatar { width: 30px; height: 30px; border-radius: 10px; font-size: 10px; }
-  .persona-name { font-size: 10px; }
-  .persona-status { font-size: 8px; padding: 1px 4px; gap: 2px; }
   .stage-status { justify-content: flex-start; gap: 4px; }
-  .stage-status .meta-chip, .stage-live, .reset-btn { height: 24px; font-size: 9.6px; padding: 0 7px; }
+  .stage-status .meta-chip, .stage-live { height: 24px; font-size: 9.6px; padding: 0 7px; }
   .stage-status .meta-chip { background: rgba(8, 16, 34, 0.58); }
   .stage-status .meta-chip.floor-chip { background: rgba(8, 26, 46, 0.72); }
   .stage-live { background: rgba(8, 16, 34, 0.58); }
   .stage-live.live { background: rgba(8, 30, 26, 0.68); }
   .stage-live.standby { background: rgba(34, 26, 8, 0.64); }
-  .reset-btn { background: rgba(8, 16, 34, 0.58); }
-  .stage-controls { gap: 6px; padding: 6px; border-radius: 16px; }
-  .ptt-btn { min-width: 120px; min-height: 40px; }
-  .interrupt-btn { min-height: 40px; }
-  .end-meeting { flex-basis: 100%; order: 3; min-height: 40px; }
+  .stage-controls.meet-dock { gap: 6px; padding: 6px; border-radius: 16px; }
+  .stage-controls.meet-dock .dock-btn { min-height: 36px; min-width: 36px; }
+  .stage-controls.meet-dock .end-meeting.dock-end { min-height: 36px; }
   .stage-head { align-items: flex-start; }
   .boardroom-stage { margin-top: 6px; gap: 9px; }
   .transcript-panel { padding: 9px 9px 10px; min-height: 210px; border-radius: 16px; }
@@ -122,6 +118,7 @@
     display: block; position: fixed; top: 8px; bottom: 8px; left: 8px; z-index: 80;
     width: min(232px, 76vw);
   }
+  [dir="rtl"] .mobile-nav-sheet { left: auto; right: 8px; }
   .mobile-sheet-inner { height: 100%; border-radius: 22px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
   .mobile-sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 2px 8px; }
   .mobile-sheet-inner .rail {
@@ -149,16 +146,16 @@
 }
 
 .toast-stack {
-  position: fixed; right: 18px; bottom: 18px; z-index: 100;
+  position: fixed; inset-inline-end: 18px; bottom: 18px; z-index: 100;
   display: flex; flex-direction: column; gap: 7px; max-width: min(360px, calc(100vw - 24px)); pointer-events: none;
 }
 .toast {
   padding: 10px 13px; border-radius: 13px; font-size: 12.5px; line-height: 1.45;
-  border-left: 3px solid var(--accent); color: var(--text); overflow-wrap: anywhere;
+  border-inline-start: 3px solid var(--accent); color: var(--text); overflow-wrap: anywhere;
 }
-.toast.ok { border-left-color: var(--emerald); }
-.toast.warn { border-left-color: var(--amber); }
-.toast.bad { border-left-color: var(--red); }
+.toast.ok { border-inline-start-color: var(--emerald); }
+.toast.warn { border-inline-start-color: var(--amber); }
+.toast.bad { border-inline-start-color: var(--red); }
 
 [data-density="compact"] .msg { padding: 8px 11px 9px; }
 [data-density="compact"] .approval-card { padding: 12px; }

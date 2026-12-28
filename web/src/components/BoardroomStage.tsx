@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { motion } from "framer-motion";
 import {
   AudioLines,
   Bug,
@@ -239,26 +239,23 @@ export function BoardroomStage({
           />
 
           {/* Floating Bilingual Live Captions (CC) */}
-          <AnimatePresence>
-            {captionsOn && (
-              <motion.div
-                className="meet-captions glass-strong"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: 6 }}
-                transition={{ duration: 0.16 }}
-                data-testid="captions-bar"
-                aria-live="polite"
-              >
-                <span className="cc-pill mono"><Captions size={11} strokeWidth={2} /> CC</span>
-                <p className="cc-text" dir="auto">
-                  {activeCaption
-                    ? `${speaking ? `${displayFor(speaking)}: ` : ""}${activeCaption}`
-                    : "Live bilingual captions ready — speak or @mention any agent."}
-                </p>
-              </motion.div>
-            )}
-          </AnimatePresence>
+          {captionsOn && (
+            <motion.div
+              className="meet-captions glass-strong"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.16 }}
+              data-testid="captions-bar"
+              aria-live="polite"
+            >
+              <span className="cc-pill mono"><Captions size={11} strokeWidth={2} /> CC</span>
+              <p className="cc-text" dir="auto">
+                {activeCaption
+                  ? `${speaking ? `${displayFor(speaking)}: ` : ""}${activeCaption}`
+                  : "Live bilingual captions ready — speak or @mention any agent."}
+              </p>
+            </motion.div>
+          )}
         </div>
 
         {sidebarOpen && (

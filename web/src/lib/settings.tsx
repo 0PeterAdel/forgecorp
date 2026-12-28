@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import type { StaticSettings } from "../types";
 
 const STORAGE_KEY = "forgecorp.ui.v1";
@@ -52,7 +52,7 @@ function load(): StaticSettings {
 export function SettingsProvider({ children }: { children: ReactNode }) {
   const [ui, setUi] = useState<StaticSettings>(() => load());
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(ui));
     } catch {

@@ -23,9 +23,9 @@ export function HomeCanvas({ composer, servicesOnline, servicesTotal, modelsCoun
   return (
     <motion.div
       className="home"
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.20, ease: [0.22, 1, 0.36, 1] }}
     >
       <div className="home-glow" aria-hidden="true" />
       <div className="hero">

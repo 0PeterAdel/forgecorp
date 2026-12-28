@@ -125,6 +125,7 @@ export function TryToolDrawer({
   }
 
   if (typeof document === "undefined") return null;
+  const offscreen = document.documentElement.dir === "rtl" ? "-106%" : "106%";
 
   return createPortal(
     <AnimatePresence>
@@ -143,10 +144,10 @@ export function TryToolDrawer({
           <motion.aside
             className="glass-strong int-tools-drawer"
             aria-label={`Tools for ${state.title}`}
-            initial={{ x: "106%" }}
+            initial={{ x: offscreen }}
             animate={{ x: 0 }}
-            exit={{ x: "106%", transition: { duration: 0.18 } }}
-            transition={{ type: "spring", stiffness: 360, damping: 34 }}
+            exit={{ x: offscreen, transition: { duration: 0.18 } }}
+            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
           >
             <div className="int-tools-head">
               <div>

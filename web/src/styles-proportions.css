@@ -1,0 +1,103 @@
+/* Size the stage against its actual canvas, independent of dashboard visibility. */
+@container canvas (min-width: 730px) and (max-width: 920px) {
+  .meet-stage .meet-workspace.with-sidebar {
+    grid-template-columns: minmax(0, 1fr) clamp(268px, 34cqi, 304px);
+    gap: 8px;
+  }
+  .meet-stage .floor.meet-gallery { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .meet-stage .meet-filmstrip { display: flex; overflow-x: auto; }
+  .meet-stage .meet-filmstrip .meet-tile { flex: 0 0 128px; }
+  .meet-stage .stage-controls .dock-label { display: none; }
+  .meet-stage .meet-sidebar { padding-inline: 7px; }
+  .meet-stage .sidebar-tab { padding-inline: 3px; }
+}
+@container canvas (min-width: 730px) and (max-width: 960px) {
+  .page :is(.prov-provider-grid, .agent-grid, .installed-grid, .catalog-grid) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container canvas (max-width: 729px) {
+  .meet-stage .meet-workspace.with-sidebar { grid-template-columns: minmax(0, 1fr); }
+  .meet-stage .stage-controls.meet-dock { flex-wrap: wrap; justify-content: center; }
+  .meet-stage .dock-divider { display: none; }
+  .meet-stage .dock-group { gap: 4px; }
+  .meet-stage .dock-label { display: none; }
+  .meet-stage .meet-filmstrip { display: flex; overflow-x: auto; }
+  .meet-stage .meet-filmstrip .meet-tile { flex: 0 0 132px; }
+}
+@media (min-width: 1181px) {
+  /* Commit new column count once, without tweening through every intermediate grid. */
+  .app-shell .drawer { transition: opacity var(--duration-fast) ease-out; }
+  .app-shell .drawer:not(.open) { margin: 0; margin-inline-start: -10px; }
+}
+.app-shell .drawer:not(.open) { visibility: hidden; }
+.glass-modal-head > div { min-inline-size: 0; overflow-wrap: anywhere; }
+.glass-modal-head > .icon-btn { flex-shrink: 0; }
+.glass-modal-body { overscroll-behavior: contain; }
+.glass-select-menu .glass-select-option { flex-shrink: 0; }
+:is(.providers-view, .integrations-view) > .int-notice {
+  inset-inline: 0;
+  margin-inline: auto;
+  transform: none;
+  max-width: calc(100% - 24px);
+}
+:is(.prov-card,.agent-card,.installed-card,.catalog-card,.ext-card).glass {
+  background-color: rgba(7, 17, 34, .80);
+}
+.meet-stage .meet-captions, .meet-stage .meet-dock { background-color: rgba(8, 18, 36, .87); }
+@media (max-width: 768px) {
+  .mobile-sheet-inner .rail-indicator { left: auto; inset-inline-start: 0; }
+  .mobile-sheet-inner .rail .profile-pop {
+    inset-inline: 0 auto;
+    bottom: calc(100% + 6px);
+    width: min(204px, 100%);
+  }
+  .toast-stack { inset-inline: 10px; bottom: calc(68px + env(safe-area-inset-bottom)); }
+  .app-shell :is(.icon-btn,.send-btn,.tool-btn,.tab,.int-tab,.prov-tab,.drawer-tab,.btn.primary),
+  .glass-modal :is(.icon-btn,.btn) {
+    min-block-size: 36px;
+    min-inline-size: 36px;
+    touch-action: manipulation;
+  }
+  .app-shell .drawer-tabs { padding-inline: 5px; }
+  .app-shell .drawer-tab { padding-inline: 6px; }
+  .meet-stage .stage-controls .dock-btn { min-width: 38px; min-height: 38px; }
+  .meet-stage .stage-controls .dock-end { min-height: 38px; }
+  .app-shell .topbar .workspace-label { max-width: clamp(52px, 17vw, 96px); }
+}
+
+.int-tools-drawer { right: auto; inset-inline-end: 8px; }
+.meet-stage .stage-status .meta-chip {
+  background: rgba(6, 17, 34, .89);
+  color: #edf5ff;
+}
+.meet-stage .stage-status .floor-chip { color: #b9ebff; }
+@media (max-width: 768px) {
+  .glass-modal .glass-modal-foot .btn {
+    flex: 1 1 max-content;
+    padding: 7px 10px;
+    white-space: normal;
+    text-wrap: balance;
+  }
+  .canvas-body.is-home .home { flex: none; margin-block: auto; }
+  .quick-actions .quick-pill { padding-inline: 9px; font-size: 12px; }
+  .app-shell .home .hero-badge { background: rgba(8, 17, 34, .75); }
+}
+
+/* Keep controls legible where the bright cloud band crosses dense data. */
+.center-panel:has(.page) .center-scene::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(4, 11, 24, .47);
+  pointer-events: none;
+}
+.providers-view .prov-search { background: rgba(7, 15, 32, .76); }
+.int-tools-drawer .try-tool-actions .btn { min-block-size: 36px; }
+.meet-main-stage:has(.meet-gallery):not(:has(.meet-captions)) {
+  padding-bottom: 44px;
+}
+@media (max-width: 768px) {
+  .canvas-body.is-home .home { justify-content: safe center; min-height: 100%; }
+  .app-shell .topbar .workspace-label { direction: ltr; }
+}

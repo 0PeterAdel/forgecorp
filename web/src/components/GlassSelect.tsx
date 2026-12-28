@@ -60,10 +60,16 @@ export function GlassSelect({
     const width = Math.min(Math.max(rect.width, minWidth), window.innerWidth - margin * 2);
     let left = rtl ? rect.right - width : rect.left;
     left = Math.max(margin, Math.min(left, window.innerWidth - width - margin));
-    const spaceBelow = window.innerHeight - rect.bottom - margin - gap;
-    const spaceAbove = rect.top - margin - gap;
+    // A portal can escape a scrollable body, but must leave modal actions reachable.
+    const modal = trigger.closest(".glass-modal");
+    const header = modal?.querySelector(".glass-modal-head")?.getBoundingClientRect();
+    const footer = modal?.querySelector(".glass-modal-foot")?.getBoundingClientRect();
+    const floor = Math.min(window.innerHeight - margin, footer?.top ?? Infinity);
+    const ceiling = Math.max(margin, header?.bottom ?? 0);
+    const spaceBelow = floor - rect.bottom - gap;
+    const spaceAbove = rect.top - ceiling - gap;
     const up = spaceBelow < Math.min(maxHeight, 200) && spaceAbove > spaceBelow;
-    const available = Math.max(120, Math.min(maxHeight, up ? spaceAbove : spaceBelow));
+    const available = Math.max(0, Math.min(maxHeight, up ? spaceAbove : spaceBelow));
     if (up) {
       setPos({ left, bottom: window.innerHeight - rect.top + gap, width, maxHeight: available, up, rtl });
     } else {
