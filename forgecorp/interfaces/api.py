@@ -7,6 +7,8 @@ import base64
 import hmac
 import json
 import os
+import platform
+import re
 import subprocess
 import time
 import uuid
@@ -42,6 +44,8 @@ from forgecorp.interfaces.voice_room import (
     GroqWhisperASR,
     VoiceRoom,
     build_tts_from_env,
+    detect_language_code,
+    extract_decisions,
     select_voice_stack,
 )
 from forgecorp.mcp_hub.internal_mcp import (
@@ -96,6 +100,33 @@ class CompileRequest(BaseModel):
 
 class DecisionRequest(BaseModel):
     approver: str = "human"
+
+
+class BoardroomSettingsPatch(BaseModel):
+    floor_coordinator_provider: str | None = None
+    floor_coordinator_model: str | None = None
+    floor_timeout_seconds: float | None = None
+    stt_language: str | None = None
+    tts_enabled: bool | None = None
+    captions_enabled: bool | None = None
+
+
+class BoardroomCompileRequest(BaseModel):
+    transcript: str | None = None
+    messages: list[dict[str, Any]] = Field(default_factory=list)
+    decisions: list[dict[str, Any]] = Field(default_factory=list)
+    title: str | None = None
+    use_llm: bool | None = None
+    auto_launch: bool | None = None
+
+
+class ExternalBridgeRequest(BaseModel):
+    url: str | None = None
+    provider: str | None = None
+    status: str | None = None
+    title: str | None = None
+    messages: list[dict[str, Any]] = Field(default_factory=list)
+    decisions: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ChatRequest(BaseModel):
@@ -448,6 +479,7 @@ def create_app(
     app.state.roles = registry
     app.state.router = capability_router
     app.state.voice_overrides = dict(voice_overrides or {})
+    app.state.active_boardroom_room = None
     secret_box = SecretBox(database.path.parent / ".orx" / "secret.key")
     app.state.secret_box = secret_box
     skills_root = (
@@ -1267,6 +1299,381 @@ def create_app(
                 {"name": name, "display_name": role.display_name, "persona": role.persona}
                 for name, role in registry.roles.items()
             ],
+        }
+
+    # --------------------------------------------------- boardroom control plane
+    BOARDROOM_SETTINGS_KEY = "boardroom_settings"
+    BOARDROOM_BRIDGE_KEY = "boardroom_external_bridge"
+    BOARDROOM_SETTINGS_DEFAULTS: dict[str, Any] = {
+        "floor_coordinator_provider": "",
+        "floor_coordinator_model": "",
+        "floor_timeout_seconds": 8.0,
+        "stt_language": "en-US",
+        "tts_enabled": True,
+        "captions_enabled": True,
+    }
+
+    def _boardroom_settings() -> dict[str, Any]:
+        raw = database.get_settings().get(BOARDROOM_SETTINGS_KEY)
+        stored: dict[str, Any] = {}
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    stored = parsed
+            except json.JSONDecodeError:
+                stored = {}
+        merged = dict(BOARDROOM_SETTINGS_DEFAULTS)
+        merged.update({k: v for k, v in stored.items() if k in BOARDROOM_SETTINGS_DEFAULTS})
+        return merged
+
+    def _boardroom_participants_payload() -> dict[str, Any]:
+        active_room = getattr(app.state, "active_boardroom_room", None)
+        states = getattr(active_room, "participant_states", {}) if active_room is not None else {}
+        muted = getattr(active_room, "muted_roles", set()) if active_room is not None else set()
+        last_route = getattr(active_room, "last_route", {}) if active_room is not None else {}
+        decisions = list(getattr(active_room, "decisions", [])) if active_room is not None else []
+        participants: list[dict[str, Any]] = [
+            {
+                "id": "founder",
+                "name": "You",
+                "display_name": "You",
+                "handle": "@founder",
+                "role": "Founder · Host",
+                "is_human": True,
+                "status": "idle",
+                "provider_slug": "",
+                "provider_name": "",
+                "model_id": "",
+                "latency_ms": 0,
+                "routed_via": "",
+                "muted": False,
+            }
+        ]
+        for role_name, cfg in registry.roles.items():
+            runtime: dict[str, Any] = {
+                "provider_slug": "freellmapi",
+                "provider_name": "ORX Gateway",
+                "model_id": cfg.ladder[0].model if cfg.ladder else "auto:coding-tested",
+                "latency_ms": 0,
+            }
+            if capability_router is not None and hasattr(capability_router, "resolve_role_runtime"):
+                try:
+                    runtime = capability_router.resolve_role_runtime(role_name)
+                except Exception:  # noqa: BLE001
+                    pass
+            role_status = states.get(role_name, "idle")
+            if role_name in muted:
+                role_status = "muted"
+            participants.append({
+                "id": role_name,
+                "name": role_name,
+                "display_name": cfg.display_name,
+                "handle": f"@{role_name}",
+                "role": cfg.persona,
+                "is_human": False,
+                "status": role_status,
+                "provider_slug": runtime.get("provider_slug") or "freellmapi",
+                "provider_name": runtime.get("provider_name") or "ORX Gateway",
+                "model_id": runtime.get("model_id") or "",
+                "latency_ms": int(runtime.get("latency_ms") or 0),
+                "routed_via": str(last_route.get("routed_via") or "") if role_name in (last_route.get("speakers") or []) else "",
+                "muted": role_name in muted,
+            })
+        coord_runtime: dict[str, Any] = {"provider_slug": "freellmapi", "provider_name": "ORX Gateway", "model_id": "", "latency_ms": 0}
+        if capability_router is not None and hasattr(capability_router, "resolve_role_runtime"):
+            try:
+                coord_runtime = capability_router.resolve_role_runtime("floor_coordinator")
+            except Exception:  # noqa: BLE001
+                pass
+        return {
+            "participants": participants,
+            "coordinator": {
+                **coord_runtime,
+                "routed_via": str(last_route.get("routed_via") or ""),
+                "dispatch_ms": int(last_route.get("dispatch_ms") or 0),
+                "timeout_seconds": _boardroom_settings().get("floor_timeout_seconds", 8.0),
+            },
+            "decisions": decisions,
+            "updated_at": iso(utcnow()),
+        }
+
+    def _boardroom_bridge_state() -> dict[str, Any]:
+        raw = database.get_settings().get(BOARDROOM_BRIDGE_KEY)
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
+        return {
+            "provider": None,
+            "url": "",
+            "status": "disconnected",
+            "title": "ORX Executive Boardroom",
+            "updated_at": None,
+        }
+
+    def _validate_bridge_url(raw_url: str, requested_provider: str | None = None) -> tuple[str, str]:
+        cleaned = str(raw_url or "").strip()
+        if not cleaned:
+            raise ValueError("Meeting URL is required when linking Google Meet or Zoom.")
+        if not cleaned.startswith(("https://", "http://")):
+            cleaned = f"https://{cleaned}"
+        meet_match = re.match(r"^https?://meet\.google\.com/[^\s]+$", cleaned, flags=re.IGNORECASE)
+        zoom_match = re.match(r"^https?://(?:[a-z0-9-]+\.)?zoom\.us/[^\s]+$", cleaned, flags=re.IGNORECASE)
+        if meet_match:
+            return "google-meet", cleaned
+        if zoom_match:
+            return "zoom", cleaned
+        if requested_provider in {"google-meet", "zoom"}:
+            raise ValueError(
+                "Please enter a valid Google Meet (https://meet.google.com/...) or Zoom (https://zoom.us/j/...) URL."
+            )
+        raise ValueError("Only Google Meet (meet.google.com) and Zoom (zoom.us) URLs are supported.")
+
+    def _build_bridge_exports(
+        bridge: dict[str, Any],
+        messages: list[dict[str, Any]],
+        decisions: list[dict[str, Any]],
+    ) -> tuple[str, str]:
+        title = str(bridge.get("title") or "ORX Executive Boardroom")
+        url = str(bridge.get("url") or "")
+        provider_label = "Google Meet" if bridge.get("provider") == "google-meet" else ("Zoom" if bridge.get("provider") == "zoom" else "External Call")
+        roster = ", ".join(f"@{name}" for name in registry.roles)
+        agenda_lines = [
+            f"# {title} — Pre-Meeting Agenda",
+            f"- Bridge: {provider_label}" + (f" ({url})" if url else ""),
+            f"- Participants: @founder, {roster}",
+            "- Agenda:",
+            "  1. Status check & blockers (5 min)",
+            "  2. Architecture & scope decisions (10 min)",
+            "  3. Action owners & sprint compile (5 min)",
+        ]
+        # Build bilingual minutes from supplied messages/decisions or active room history.
+        active_room = getattr(app.state, "active_boardroom_room", None)
+        eff_messages = list(messages or [])
+        if not eff_messages and active_room is not None:
+            eff_messages = [
+                {"speaker": item.get("role", "human"), "text": item.get("text", "")}
+                for item in active_room.history
+            ]
+        eff_decisions = list(decisions or [])
+        if not eff_decisions and active_room is not None:
+            eff_decisions = list(getattr(active_room, "decisions", []))
+        if not eff_decisions:
+            for msg in eff_messages:
+                txt = str(msg.get("text") or "")
+                speaker = str(msg.get("persona") or msg.get("speaker") or msg.get("role") or "cto")
+                eff_decisions.extend(extract_decisions(txt, owner=speaker, limit=2))
+        minutes_lines = [
+            f"# {title} — Meeting Minutes & Decisions",
+            f"- Date: {utcnow().strftime('%Y-%m-%d %H:%M UTC')}",
+            f"- Bridge: {provider_label}" + (f" ({url})" if url else ""),
+            "",
+            "## Decisions",
+        ]
+        if eff_decisions:
+            for dec in eff_decisions[:12]:
+                owner = str(dec.get("owner") or "cto").lstrip("@")
+                minutes_lines.append(f"- [x] **{dec.get('title', 'Decision')}** (@{owner}) — {dec.get('rationale', '')}")
+        else:
+            minutes_lines.append("- No explicit decisions recorded yet.")
+        minutes_lines.extend(["", "## Key Transcript"])
+        if eff_messages:
+            for msg in eff_messages[-16:]:
+                speaker = str(msg.get("persona") or msg.get("speaker") or msg.get("role") or "human").lstrip("@")
+                text = " ".join(str(msg.get("text") or "").split())
+                if text:
+                    minutes_lines.append(f"- **@{speaker}**: {text[:240]}")
+        else:
+            minutes_lines.append("- No transcript recorded yet.")
+        return "\n".join(agenda_lines), "\n".join(minutes_lines)
+
+    @app.get("/api/boardroom/participants")
+    async def boardroom_participants() -> dict[str, Any]:
+        return _boardroom_participants_payload()
+
+    @app.get("/api/boardroom/settings")
+    async def get_boardroom_settings() -> dict[str, Any]:
+        return {"settings": _boardroom_settings()}
+
+    @app.patch("/api/boardroom/settings")
+    async def patch_boardroom_settings(payload: BoardroomSettingsPatch) -> dict[str, Any]:
+        current = _boardroom_settings()
+        data = payload.model_dump(exclude_none=True)
+        if "floor_timeout_seconds" in data:
+            try:
+                data["floor_timeout_seconds"] = max(1.0, min(float(data["floor_timeout_seconds"]), 20.0))
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="Invalid floor_timeout_seconds") from exc
+        if "stt_language" in data:
+            lang = str(data["stt_language"]).strip()
+            if lang not in {"en-US", "ar-EG", "ar-SA", "en-GB"}:
+                data["stt_language"] = "en-US"
+        current.update(data)
+        database.set_settings({BOARDROOM_SETTINGS_KEY: current})
+        return {"settings": current}
+
+    @app.post("/api/boardroom/compile-sprint")
+    async def compile_boardroom_sprint(
+        payload: BoardroomCompileRequest,
+        background_tasks: BackgroundTasks,
+    ) -> dict[str, Any]:
+        lines: list[str] = []
+        if payload.transcript and payload.transcript.strip():
+            lines.append(payload.transcript.strip())
+        elif payload.messages:
+            for item in payload.messages:
+                if item.get("pending") or item.get("card"):
+                    continue
+                speaker = str(item.get("persona") or item.get("role") or "human")
+                text = " ".join(str(item.get("text") or "").split())
+                if text:
+                    lines.append(f"{speaker}: {text}")
+        else:
+            active_room = getattr(app.state, "active_boardroom_room", None)
+            if active_room is not None:
+                for item in active_room.history:
+                    text = " ".join(str(item.get("text") or "").split())
+                    if text:
+                        lines.append(f"{item.get('role', 'human')}: {text}")
+        collected_decisions = list(payload.decisions or [])
+        if collected_decisions:
+            for dec in collected_decisions:
+                owner = str(dec.get("owner") or "cto").lstrip("@")
+                title_txt = str(dec.get("title") or "").strip()
+                if title_txt:
+                    lines.append(f"Decision (@{owner}): {title_txt}")
+        transcript_text = "\n".join(lines).strip()
+        if not transcript_text:
+            raise HTTPException(status_code=400, detail="No transcript or decisions to compile.")
+        if not collected_decisions:
+            collected_decisions = extract_decisions(transcript_text, owner="cto", limit=8)
+        try:
+            card = await submit_meeting_async(
+                database,
+                transcript_text,
+                title=payload.title,
+                roles=registry,
+                router=capability_router,
+                use_llm=payload.use_llm,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        auto_launch = payload.auto_launch if payload.auto_launch is not None else bool(_settings().get("auto_launch"))
+        auto_launched = False
+        launched = False
+        created_tasks: list[str] = []
+        if auto_launch and card.get("status") == "pending":
+            result = approve_meeting(database, card["card_id"], approver="auto-launch")
+            created_tasks = list(result.get("created_tasks") or [])
+            auto_launched = True
+            if created_tasks and orchestrator is not None:
+                background_tasks.add_task(orchestrator.run_ready_tasks)
+                launched = True
+            refreshed = database.get_approval_card(card["card_id"])
+            if refreshed is not None:
+                card = refreshed
+            await manager.broadcast({"type": "meeting.approved", "card_id": card["card_id"], "tasks": created_tasks})
+        await manager.broadcast({"type": "approval_card", "card_id": card["card_id"], "card": card})
+        return {
+            "card": card,
+            "decisions": collected_decisions,
+            "auto_launched": auto_launched,
+            "launched": launched,
+            "tasks": created_tasks,
+            "language": detect_language_code(transcript_text),
+        }
+
+    @app.get("/api/boardroom/external-bridge")
+    async def get_external_bridge() -> dict[str, Any]:
+        bridge = _boardroom_bridge_state()
+        agenda, minutes = _build_bridge_exports(bridge, [], [])
+        return {
+            "bridge": bridge,
+            "pre_meeting_agenda": agenda,
+            "post_meeting_minutes": minutes,
+        }
+
+    @app.post("/api/boardroom/external-bridge")
+    async def save_external_bridge(payload: ExternalBridgeRequest) -> dict[str, Any]:
+        current = _boardroom_bridge_state()
+        if payload.status == "disconnected" or (payload.url is not None and not payload.url.strip() and not current.get("url")):
+            bridge = {
+                "provider": None,
+                "url": "",
+                "status": "disconnected",
+                "title": (payload.title or current.get("title") or "ORX Executive Boardroom").strip()[:120],
+                "updated_at": iso(utcnow()),
+            }
+        elif payload.url is not None and payload.url.strip():
+            try:
+                provider, normalized_url = _validate_bridge_url(payload.url, payload.provider)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            next_status = payload.status if payload.status in {"linked", "companion_active", "disconnected"} else "linked"
+            bridge = {
+                "provider": provider,
+                "url": normalized_url,
+                "status": next_status,
+                "title": (payload.title or current.get("title") or "ORX Executive Boardroom").strip()[:120],
+                "updated_at": iso(utcnow()),
+            }
+        else:
+            bridge = dict(current)
+            if payload.status in {"linked", "companion_active", "disconnected"}:
+                bridge["status"] = payload.status
+            if payload.title:
+                bridge["title"] = payload.title.strip()[:120]
+            bridge["updated_at"] = iso(utcnow())
+        database.set_settings({BOARDROOM_BRIDGE_KEY: bridge})
+        agenda, minutes = _build_bridge_exports(bridge, payload.messages, payload.decisions)
+        return {
+            "bridge": bridge,
+            "pre_meeting_agenda": agenda,
+            "post_meeting_minutes": minutes,
+        }
+
+    @app.get("/api/boardroom/external-bridge/audio-setup")
+    async def external_bridge_audio_setup() -> dict[str, Any]:
+        sys_name = platform.system().lower()
+        detected = "linux" if "linux" in sys_name else ("macos" if "darwin" in sys_name else "windows")
+        return {
+            "detected_os": detected,
+            "platforms": {
+                "linux": {
+                    "label": "Linux (PipeWire / PulseAudio)",
+                    "summary": "Create a virtual sink & remap source so Google Meet / Zoom hears ORX voice cleanly.",
+                    "commands": [
+                        "pactl load-module module-null-sink sink_name=orx_virtual_sink sink_properties=device.description=ORX_Virtual_Sink",
+                        "pactl load-module module-remap-source master=orx_virtual_sink.monitor source_name=orx_virtual_mic source_properties=device.description=ORX_Virtual_Mic",
+                        "# In Meet / Zoom Settings -> Audio -> Microphone, select 'ORX_Virtual_Mic'",
+                    ],
+                    "teardown": "pactl unload-module module-remap-source && pactl unload-module module-null-sink",
+                },
+                "macos": {
+                    "label": "macOS (BlackHole 2ch)",
+                    "summary": "Route ORX audio output to BlackHole 2ch and pick BlackHole 2ch as your Meet/Zoom mic.",
+                    "commands": [
+                        "brew install blackhole-2ch",
+                        "# Open Audio MIDI Setup -> Create Multi-Output Device (Speakers + BlackHole 2ch)",
+                        "# In Meet / Zoom Settings -> Audio -> Microphone, select 'BlackHole 2ch'",
+                    ],
+                    "teardown": "brew uninstall blackhole-2ch",
+                },
+                "windows": {
+                    "label": "Windows (VB-Cable)",
+                    "summary": "Send browser audio to CABLE Input and select CABLE Output as your Meet/Zoom microphone.",
+                    "commands": [
+                        "winget install VB-Audio.Cable",
+                        "# Windows Sound Settings -> App volume -> Browser Output: 'CABLE Input (VB-Audio Virtual Cable)'",
+                        "# In Meet / Zoom Settings -> Audio -> Microphone, select 'CABLE Output'",
+                    ],
+                    "teardown": "winget uninstall VB-Audio.Cable",
+                },
+            },
         }
 
     @app.get("/api/fleet")
@@ -2837,9 +3244,11 @@ def create_app(
             asr=overrides.get("asr"),
             tts=overrides.get("tts"),
             coordinator=overrides.get("coordinator"),
+            settings_getter=_boardroom_settings,
             on_audio=on_audio_out,
             on_event=on_room_event,
         )
+        app.state.active_boardroom_room = room
         await send_json({
             "type": "boardroom.hello",
             "stack": stack,
@@ -2847,6 +3256,8 @@ def create_app(
                 {"name": name, "display_name": role.display_name, "persona": role.persona}
                 for name, role in registry.roles.items()
             ],
+            "participants": _boardroom_participants_payload()["participants"],
+            "decisions": list(room.decisions),
             "mode": stack["mode"],
         })
 
@@ -2943,6 +3354,14 @@ def create_app(
                             await send_json({"type": "boardroom.error", "error": f"ASR failed: {exc}"})
                 elif kind == "barge_in":
                     await room.barge_in()
+                elif kind == "mute_participant":
+                    role_name = str(data.get("persona") or "").strip().lower().lstrip("@")
+                    room.set_role_muted(role_name, True)
+                    await send_json({"type": "boardroom.event", "kind": "participant.state", "data": {"persona": role_name, "status": "muted", "muted": True}})
+                elif kind == "unmute_participant":
+                    role_name = str(data.get("persona") or "").strip().lower().lstrip("@")
+                    room.set_role_muted(role_name, False)
+                    await send_json({"type": "boardroom.event", "kind": "participant.state", "data": {"persona": role_name, "status": "idle", "muted": False}})
                 elif kind == "end_meeting":
                     transcript = "\n".join(
                         f"Human: {item['text']}" for item in room.history if item.get("role") == "human"
@@ -2984,6 +3403,8 @@ def create_app(
         except Exception as exc:  # noqa: BLE001 - keep the server healthy
             await send_json({"type": "boardroom.error", "error": str(exc)[:200]})
         finally:
+            if getattr(app.state, "active_boardroom_room", None) is room:
+                app.state.active_boardroom_room = None
             if gemini is not None:
                 await gemini.close()
             await room.close()

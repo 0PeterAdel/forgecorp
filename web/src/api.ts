@@ -2,8 +2,13 @@ import type {
   AgentsResponse,
   AppConnectorInfo,
   ApprovalCard,
+  AudioSetupResponse,
   BackendSettings,
+  BoardroomDecision,
+  BoardroomParticipantsResponse,
+  BoardroomSettings,
   DiffsResponse,
+  ExternalBridgeResponse,
   FleetInfo,
   IntegrationCatalogResponse,
   IntegrationConnection,
@@ -325,3 +330,49 @@ export const patchApp = (connectorId: string, enabled: boolean) =>
   });
 export const disconnectApp = (connectorId: string) =>
   api<{ deleted: boolean }>(`/api/integrations/catalog/${encodeURIComponent(connectorId)}`, { method: "DELETE" });
+
+/* ------------------------------------------------------------------ boardroom */
+export const getBoardroomParticipants = () =>
+  api<BoardroomParticipantsResponse>("/api/boardroom/participants");
+export const getBoardroomSettings = () =>
+  api<{ settings: BoardroomSettings }>("/api/boardroom/settings");
+export const patchBoardroomSettings = (patch: Partial<BoardroomSettings>) =>
+  api<{ settings: BoardroomSettings }>("/api/boardroom/settings", {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+export const compileBoardroomSprint = (payload: {
+  transcript?: string;
+  messages?: ThreadMessage[];
+  decisions?: BoardroomDecision[];
+  title?: string;
+  use_llm?: boolean;
+  auto_launch?: boolean;
+}) =>
+  api<{
+    card: ApprovalCard;
+    decisions: BoardroomDecision[];
+    auto_launched: boolean;
+    launched: boolean;
+    tasks: string[];
+    language: string;
+  }>("/api/boardroom/compile-sprint", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+export const getExternalBridge = () =>
+  api<ExternalBridgeResponse>("/api/boardroom/external-bridge");
+export const saveExternalBridge = (payload: {
+  url?: string;
+  provider?: string;
+  status?: string;
+  title?: string;
+  messages?: ThreadMessage[];
+  decisions?: BoardroomDecision[];
+}) =>
+  api<ExternalBridgeResponse>("/api/boardroom/external-bridge", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+export const getBridgeAudioSetup = () =>
+  api<AudioSetupResponse>("/api/boardroom/external-bridge/audio-setup");

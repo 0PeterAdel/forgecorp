@@ -27,22 +27,22 @@ LATIN_RE = re.compile(r"[A-Za-z]{2,}")
 SENTENCE_SPLIT_RE = re.compile(r"[.!?؟\n;؛]+")
 
 ROLE_ALIASES: dict[str, list[str]] = {
-    "cto": [r"(?<![\w])@?cto(?![\w])", r"المدير\s+التقني"],
-    "backend": [r"(?<![\w])@?backend(?![\w])", r"\bback[-\s]?end\b", r"الباك\s*اند", r"(?<!ال)باك\s*اند"],
+    "cto": [r"(?<![\w])@?cto(?![\w])", r"(?<![\w])@?architect(?![\w])", r"المدير\s+التقني", r"معماري"],
+    "backend": [r"(?<![\w])@?backend(?![\w])", r"\bback[-\s]?end\b", r"(?<![\w])@?devops(?![\w])", r"(?<![\w])@?security(?![\w])", r"الباك\s*اند", r"(?<!ال)باك\s*اند", r"أمن"],
     "frontend": [r"(?<![\w])@?frontend(?![\w])", r"\bfront[-\s]?end\b", r"الفرونت\s*اند", r"الفرونت"],
-    "analyst": [r"(?<![\w])@?analyst(?![\w])", r"المحلل", r"(?<!ال)محلل"],
+    "analyst": [r"(?<![\w])@?analyst(?![\w])", r"(?<![\w])@?pm(?![\w])", r"المحلل", r"(?<!ال)محلل", r"مدير\s+المنتج"],
     "qa": [r"(?<![\w])@?qa(?![\w])", r"الجودة", r"(?<![\w])quality(?![\w])"],
 }
 
 ACTION_PATTERNS: list[tuple[str, list[str]]] = [
-    ("review", [r"(?<![\w])(review|audit)(?![\w])", r"مراجعة|يراجع|تراجع|راجع|راجعي"]),
-    ("test", [r"(?<![\w])(test|verify|check)(?![\w])", r"اختبر|يختبر|اختبار|تختبر|فحص"]),
+    ("review", [r"(?<![\w])(review|audit)(?![\w])", r"مراجعة|يراجع|تراجع|راجع|راجعي|نعتمد|اعتمد"]),
+    ("test", [r"(?<![\w])(test|verify|check)(?![\w])", r"اختبر|يختبر|اختبار|تختبر|فحص|تشغيل"]),
     ("design", [r"(?<![\w])(design|architect\w*|plan)(?![\w])", r"صمم|يصمم|تصميم|خطط|خطة|التصميم"]),
     (
         "build",
         [
             r"(?<![\w])(build|implement|create|write|code|develop)(?![\w])",
-            r"ابن|ابني|يبني|أنشئ|انشئ|ينفذ|نفذ|طور|يطور|تنفيذ|بناء",
+            r"ابن|ابني|يبني|أنشئ|انشئ|ينفذ|نفذ|طور|يطور|تنفيذ|بناء|جهز|عدل|ربط",
         ],
     ),
     ("analyze", [r"(?<![\w])(analy[sz]\w*|research)(?![\w])", r"حلل|يحلل|تحليل"]),
@@ -254,13 +254,20 @@ class MeetingCompiler:
                             raw_tasks.append({"role": role_name, "action": action, "goal": sentence})
 
         compiled: list[CompiledTask] = []
+        seen_task_ids: set[str] = set()
         for index, raw in enumerate(raw_tasks, start=1):
             role_name = str(raw.get("role", "backend")).lower().lstrip("@")
             action = str(raw.get("action", "build")).lower()
             goal = _clean_goal(str(raw.get("goal", "")))
             if not goal:
                 continue
-            task_id = str(raw.get("task_id") or f"{plan_id}-{index:02d}-{role_name}")
+            base_task_id = str(raw.get("task_id") or f"{plan_id}-{index:02d}-{role_name}")
+            task_id = base_task_id
+            suffix = 2
+            while task_id in seen_task_ids:
+                task_id = f"{base_task_id}-{suffix}"
+                suffix += 1
+            seen_task_ids.add(task_id)
             commands = raw.get("acceptance_criteria") or self.acceptance_commands.get(action) or ["pytest -q"]
             criteria = [
                 {"command": item} if isinstance(item, str) else dict(item) for item in commands
@@ -314,12 +321,28 @@ class MeetingCompiler:
         role_counts: dict[str, int] = {}
         for task in compiled:
             role_counts[task.role] = role_counts.get(task.role, 0) + 1
-        default_title = title or "Sprint Contract from meeting"
-        summary = (
-            f"{len(compiled)} tasks: "
-            + ", ".join(f"{role}={count}" for role, count in sorted(role_counts.items()))
-            + f"; {len(design_ids)} design, {len(build_ids)} build, reviews depend on all work."
-        )
+        joined_text = " ".join(seg.get("text", "") for seg in segments)
+        lang = detect_language(joined_text)
+        if title:
+            default_title = title
+        elif lang == "ar":
+            default_title = "خطة السبرنت من الاجتماع"
+        elif lang == "mixed":
+            default_title = "خطة السبرنت · Sprint Contract"
+        else:
+            default_title = "Sprint Contract from meeting"
+        if lang == "ar":
+            summary = (
+                f"{len(compiled)} مهام: "
+                + ", ".join(f"{role}={count}" for role, count in sorted(role_counts.items()))
+                + f"؛ {len(design_ids)} تصميم، {len(build_ids)} تنفيذ، المراجعة تعتمد على كل المهام."
+            )
+        else:
+            summary = (
+                f"{len(compiled)} tasks: "
+                + ", ".join(f"{role}={count}" for role, count in sorted(role_counts.items()))
+                + f"; {len(design_ids)} design, {len(build_ids)} build, reviews depend on all work."
+            )
         return MeetingPlan(
             plan_id=plan_id,
             title=default_title,
@@ -436,18 +459,30 @@ class LLMPlanner:
         if segments:
             lines.append("Segments:")
             lines.extend(f"{seg.get('speaker', 'human')}: {seg.get('text', '')}" for seg in segments)
-        result = await asyncio.wait_for(
-            self.router.complete(
-                self.role,
-                [
-                    {"role": "system", "content": PLANNER_SYSTEM_PROMPT},
-                    {"role": "user", "content": "\n".join(lines)},
-                ],
+        planner_timeout = float(os.environ.get("FORGECORP_PLANNER_TIMEOUT", "8"))
+        prompt_messages = [
+            {"role": "system", "content": PLANNER_SYSTEM_PROMPT},
+            {"role": "user", "content": "\n".join(lines)},
+        ]
+        fast_complete = getattr(self.router, "complete_floor_coordinator", None)
+        if fast_complete is not None:
+            result = await fast_complete(
+                prompt_messages,
+                attempt_timeout=planner_timeout,
+                total_timeout=min(planner_timeout + 2.0, 10.0),
                 temperature=0.1,
-                max_tokens=2500,
-            ),
-            timeout=float(os.environ.get("FORGECORP_PLANNER_TIMEOUT", "45")),
-        )
+                max_tokens=2000,
+            )
+        else:
+            result = await asyncio.wait_for(
+                self.router.complete(
+                    self.role,
+                    prompt_messages,
+                    temperature=0.1,
+                    max_tokens=2500,
+                ),
+                timeout=planner_timeout,
+            )
         planned = parse_planner_json(result.content)
         valid_roles = set(self.roles.roles)
         valid_actions = {"design", "build", "test", "review", "analyze"}

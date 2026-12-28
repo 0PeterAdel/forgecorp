@@ -102,6 +102,7 @@ const APP_EXT: Record<string, "svg" | "png" | "ico"> = {
   gmail: "svg",
   "google-calendar": "svg",
   "google-drive": "svg",
+  "google-meet": "svg",
   "google-sheets": "svg",
   hubspot: "svg",
   huggingface: "svg",

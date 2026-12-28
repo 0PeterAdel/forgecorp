@@ -24,8 +24,11 @@ const SHOTS = {
   desktopAurora: "/tmp/forgecorp-desktop-scene-aurora-1440x900.png",
   desktopBoardroom: "/tmp/forgecorp-desktop-boardroom-1440x900.png",
   desktopBoardroomClosed: "/tmp/forgecorp-desktop-boardroom-closed-1440x900.png",
+  desktopBoardroomMeet: "/tmp/orx-desktop-boardroom-meet-1440x900.png",
+  desktopBoardroomBridge: "/tmp/orx-desktop-boardroom-bridge-1440x900.png",
   mobileHome: "/tmp/forgecorp-mobile-home-390x844.png",
   mobileDrawer: "/tmp/forgecorp-mobile-drawer-390x844.png",
+  mobileBoardroom: "/tmp/orx-mobile-boardroom-390x844.png",
   desktopProvidersOpen: "/tmp/orx-desktop-providers-1440x900.png",
   desktopProvidersDrawerClosed: "/tmp/orx-desktop-providers-drawer-closed-1440x900.png",
   desktopProvidersModalKey: "/tmp/orx-desktop-providers-modal-key-1440x900.png",
@@ -420,47 +423,121 @@ try {
     rules: document.querySelectorAll(".rule-row").length,
   }));
 
-  // Boardroom: live WS turn, then end-meeting compiles a pending approval card.
+  // Boardroom: Meet/Zoom stage, equal-height tiles, logo-only provider pills, fast @cto mention, bridge modal, sprint compile.
   await desktop.locator('.desktop-rail .rail-btn[aria-label="Boardroom"]').click();
   await desktop.waitForSelector(".boardroom-stage", { timeout: 8000 });
-  await desktop.waitForFunction(() => document.querySelectorAll(".floor .persona").length >= 4, null, { timeout: 8000 });
+  await desktop.waitForFunction(() => document.querySelectorAll(".floor .persona").length >= 5, null, { timeout: 8000 });
   await desktop.waitForFunction(() => document.querySelector(".stage-head .led")?.classList.contains("ok"), null, { timeout: 10000 });
+  await desktop.waitForFunction(() => {
+    const imgs = [...document.querySelectorAll(".floor .tile-provider-pill img.brand-logo")];
+    return imgs.length >= 5 && imgs.every((img) => img.complete && img.naturalWidth > 0);
+  }, null, { timeout: 10000 });
   if (!(await desktop.locator(".agenda-card").count())) {
     await desktop.locator(".reset-btn").click();
     await desktop.waitForSelector(".agenda-card", { timeout: 6000 });
   }
-  const boardroomStage = await desktop.evaluate(() => ({
-    roles: [...document.querySelectorAll(".floor .persona")].map((el) => ({
-      name: el.querySelector(".persona-name")?.textContent?.trim(),
-      status: el.querySelector(".persona-status")?.textContent?.trim(),
-      accent: getComputedStyle(el).getPropertyValue("--role").trim(),
-    })),
-    starters: [...document.querySelectorAll(".agenda-card")].map((el) => el.textContent?.trim()),
-    hasReset: Boolean(document.querySelector(".reset-btn")),
-    hasModeBadge: Boolean(document.querySelector(".stage-head .mode-chip")),
-    hasControls: ["ptt-button", "end-meeting"].every((id) => Boolean(document.querySelector(`[data-testid="${id}"]`))),
-    hasInterrupt: Boolean(document.querySelector(".interrupt-btn")),
-    liveChip: document.querySelector(".stage-live")?.textContent?.trim(),
-    footers: document.querySelectorAll(".composer-footnote").length,
-    overflowX: document.documentElement.scrollWidth - window.innerWidth,
+  const boardroomStage = await desktop.evaluate(() => {
+    const aiTiles = [...document.querySelectorAll('.floor .persona:not([data-role="founder"])')];
+    const pills = [...document.querySelectorAll(".floor .tile-provider-pill")];
+    const byRow = new Map();
+    for (const el of document.querySelectorAll(".floor.meet-gallery .meet-tile")) {
+      const r = el.getBoundingClientRect();
+      const rowKey = Math.round(r.top / 8) * 8;
+      if (!byRow.has(rowKey)) byRow.set(rowKey, []);
+      byRow.get(rowKey).push(r.height);
+    }
+    let maxRowDiff = 0;
+    for (const heights of byRow.values()) {
+      if (heights.length >= 2) {
+        maxRowDiff = Math.max(maxRowDiff, Math.max(...heights) - Math.min(...heights));
+      }
+    }
+    return {
+      roles: aiTiles.map((el) => ({
+        name: el.querySelector(".persona-name")?.textContent?.trim(),
+        status: el.querySelector(".persona-status")?.textContent?.trim(),
+        accent: getComputedStyle(el).getPropertyValue("--role").trim(),
+      })),
+      hasFounderTile: Boolean(document.querySelector('.floor .persona[data-role="founder"]')),
+      providerPillCount: pills.length,
+      providerPillsLogoOnly: pills.every((p) => p.textContent?.trim() === ""),
+      providerPillsWithTooltip: pills.every((p) => Boolean(p.getAttribute("title"))),
+      providerLogosBroken: pills.filter((p) => {
+        const img = p.querySelector("img.brand-logo");
+        return !img || !img.complete || img.naturalWidth <= 0;
+      }).length,
+      maxTileRowDiff: Number(maxRowDiff.toFixed(2)),
+      captionsGapPx: (() => {
+        const g = document.querySelector(".floor.meet-gallery")?.getBoundingClientRect();
+        const c = document.querySelector('[data-testid="captions-bar"]')?.getBoundingClientRect();
+        return g && c ? Math.round(c.top - g.bottom) : null;
+      })(),
+      starters: [...document.querySelectorAll(".agenda-card")].map((el) => el.textContent?.trim()),
+      hasReset: Boolean(document.querySelector(".reset-btn")),
+      hasModeBadge: Boolean(document.querySelector(".stage-head .mode-chip")),
+      hasControls: ["ptt-button", "end-meeting", "cc-toggle", "layout-toggle", "bridge-toggle", "decisions-toggle"].every((id) => Boolean(document.querySelector(`[data-testid="${id}"]`))),
+      hasInterrupt: Boolean(document.querySelector(".interrupt-btn")),
+      liveChip: document.querySelector(".stage-live")?.textContent?.trim(),
+      footers: document.querySelectorAll(".composer-footnote").length,
+      overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  await shot(desktop, SHOTS.desktopBoardroomMeet);
+
+  // Test Gallery <-> Spotlight toggle and CC toggle.
+  await desktop.locator('[data-testid="layout-toggle"]').click();
+  await desktop.waitForSelector('.floor[data-layout="spotlight"]', { timeout: 4000 });
+  await desktop.locator('[data-testid="layout-toggle"]').click();
+  await desktop.waitForSelector('.floor[data-layout="gallery"]', { timeout: 4000 });
+
+  await desktop.locator('[data-testid="cc-toggle"]').click();
+  await desktop.waitForFunction(() => !document.querySelector('[data-testid="captions-bar"]'), null, { timeout: 4000 });
+  await desktop.locator('[data-testid="cc-toggle"]').click();
+  await desktop.waitForSelector('[data-testid="captions-bar"]', { timeout: 4000 });
+
+  // Test Meet / Zoom Bridge modal + official logos.
+  await desktop.locator('[data-testid="bridge-toggle"]').click();
+  await desktop.waitForSelector(".bridge-modal", { timeout: 6000 });
+  await desktop.waitForFunction(() => {
+    const imgs = [...document.querySelectorAll(".bridge-modal img.brand-logo")];
+    return imgs.length >= 2 && imgs.every((img) => img.complete && img.naturalWidth > 0);
+  }, null, { timeout: 6000 });
+  await desktop.waitForTimeout(250);
+  const bridgeInfo = await desktop.evaluate(() => ({
+    logos: document.querySelectorAll(".bridge-modal img.brand-logo").length,
+    logosBroken: [...document.querySelectorAll(".bridge-modal img.brand-logo")].filter((img) => !img.complete || img.naturalWidth <= 0).length,
+    nativeSelects: document.querySelectorAll(".bridge-modal select").length,
   }));
-  await desktop.locator(".composer-input").fill("CTO plan the launch sprint for the new export endpoint");
+  await shot(desktop, SHOTS.desktopBoardroomBridge);
+  await desktop.keyboard.press("Escape");
+  await desktop.waitForFunction(() => !document.querySelector(".bridge-modal"), null, { timeout: 4000 });
+
+  // Test @mention autocomplete popover in Composer.
+  await desktop.locator(".composer-input").fill("@c");
+  await desktop.waitForSelector('[data-testid="mention-popover"]', { timeout: 4000 });
+  const mentionCount = await desktop.locator('[data-testid="mention-popover"] .mention-row').count();
+  await desktop.keyboard.press("Escape");
+
+  // Direct @cto fast turn (no slow coordinator timeout!).
+  await desktop.locator(".composer-input").fill("@cto plan the launch sprint for the new export endpoint");
   await desktop.locator(".send-btn").click();
   await desktop.waitForFunction(() => {
     const assistants = [...document.querySelectorAll(".msg.assistant")];
     return assistants.length >= 1 && !document.querySelector(".msg .thinking") && !document.querySelector(".msg .spinner");
-  }, null, { timeout: 25000 });
-  await desktop.waitForTimeout(500);
+  }, null, { timeout: 15000 });
+  await desktop.waitForTimeout(450);
   const boardroomInfo = await desktop.evaluate(() => ({
-    personas: document.querySelectorAll(".floor .persona").length,
+    personas: document.querySelectorAll('.floor .persona:not([data-role="founder"])').length,
     messages: document.querySelectorAll(".conversation .msg-row").length,
     assistantText: document.querySelector(".msg.assistant .msg-text")?.textContent?.slice(0, 240),
     speakingOrIdle: document.querySelector(".stage-head .meta-chip")?.textContent?.trim(),
   }));
+  boardroomInfo.mentionCount = mentionCount;
+  boardroomInfo.bridgeInfo = bridgeInfo;
 
   // End meeting & compile sprint -> pending 1-tap approval card inside the boardroom thread.
   await desktop.locator('[data-testid="end-meeting"]').click();
-  await desktop.waitForSelector(".approval-card.pending", { timeout: 90000 });
+  await desktop.waitForSelector(".approval-card.pending", { timeout: 25000 });
   await desktop.waitForFunction(() => document.querySelectorAll(".approval-card.pending .approval-tasks li").length >= 1, null, { timeout: 10000 });
   await desktop.locator('.drawer-tab', { hasText: "Customize" }).click();
   await desktop.waitForSelector(".customize-section .swatch", { timeout: 6000 });
@@ -1182,6 +1259,15 @@ try {
     '.quick-pill',
     '.drawer.open .metric-block',
   ]);
+  await desktop.locator('.desktop-rail .rail-btn[aria-label="Boardroom"]').click();
+  await desktop.waitForSelector(".floor.meet-gallery .meet-tile", { timeout: 10000 });
+  jitter.boardroom = await measureJitter(desktop, [
+    '.floor.meet-gallery .meet-tile[data-role="founder"]',
+    '.floor.meet-gallery .meet-tile[data-role="cto"]',
+    '.floor.meet-gallery .meet-tile[data-role="qa"]',
+    '[data-testid="captions-bar"]',
+    '.stage-controls.meet-dock',
+  ]);
   const jitterOk = Object.values(jitter).every((page) => page.ok === true && page.maxDelta === 0);
   report.desktop.jitter = jitter;
 
@@ -1479,7 +1565,8 @@ try {
   await mobile.waitForFunction(() => !document.querySelector(".mobile-nav-sheet"), null, { timeout: 5000 });
   await mobile.waitForTimeout(500);
   const mobileIntegrationsInstalled = await mobile.evaluate(() => {
-    const clipped = [...document.querySelectorAll(".integrations-view .int-tab, .integrations-view .installed-card, .integrations-view .filter-chip")].filter((el) => {
+    // .int-tabs is intentionally horizontally scrollable on narrow viewports; check cards and chips against the viewport.
+    const clipped = [...document.querySelectorAll(".integrations-view .installed-card, .integrations-view .filter-chip")].filter((el) => {
       const r = el.getBoundingClientRect();
       return r.width > 0 && (r.right > window.innerWidth + 1 || r.left < -1);
     }).length;
@@ -1533,6 +1620,24 @@ try {
     };
   });
   await shot(mobile, SHOTS.mobileIntegrationsHub);
+
+  // Mobile Boardroom check: 390x844 zero horizontal overflow + logo-only provider pills.
+  await mobile.locator('.mobile-bottom-nav .bottom-btn', { hasText: "Meet" }).click();
+  await mobile.waitForSelector(".boardroom-stage", { timeout: 8000 });
+  await mobile.waitForFunction(() => document.querySelectorAll(".floor .persona").length >= 5, null, { timeout: 8000 });
+  await mobile.waitForFunction(() => {
+    const imgs = [...document.querySelectorAll(".floor .tile-provider-pill img.brand-logo")];
+    return imgs.length >= 5 && imgs.every((img) => img.complete && img.naturalWidth > 0);
+  }, null, { timeout: 8000 });
+  await mobile.waitForTimeout(350);
+  const mobileBoardroom = await mobile.evaluate(() => ({
+    tiles: document.querySelectorAll(".floor .meet-tile").length,
+    providerPillsLogoOnly: [...document.querySelectorAll(".floor .tile-provider-pill")].every((p) => p.textContent?.trim() === ""),
+    providerLogosBroken: [...document.querySelectorAll(".floor .tile-provider-pill img.brand-logo")].filter((img) => !img.complete || img.naturalWidth <= 0).length,
+    overflowX: document.documentElement.scrollWidth - window.innerWidth,
+  }));
+  await shot(mobile, SHOTS.mobileBoardroom);
+
   report.mobile.providers = mobileProviders;
   report.mobile.providersPool = mobileProvidersPool;
   report.mobile.providerModal = mobileProviderModal;
@@ -1541,6 +1646,7 @@ try {
   report.mobile.integrationsInstalled = mobileIntegrationsInstalled;
   report.mobile.integrationsSkills = mobileIntegrationsSkills;
   report.mobile.integrationsHub = mobileIntegrationsHub;
+  report.mobile.boardroom = mobileBoardroom;
   report.mobile.consoleErrors = report.consoleErrors.filter((line) => line.startsWith("[mobile]"));
   report.mobile.pageErrors = report.pageErrors.filter((line) => line.startsWith("[mobile]"));
   await mobileContext.close();
@@ -1558,6 +1664,13 @@ try {
     && modelList.rows >= 3
     && modelList.harnessTabs >= 4;
   const boardroomStageOk = boardroomStage.roles.length === 5
+    && boardroomStage.hasFounderTile === true
+    && boardroomStage.providerPillCount === 5
+    && boardroomStage.providerPillsLogoOnly === true
+    && boardroomStage.providerPillsWithTooltip === true
+    && boardroomStage.providerLogosBroken === 0
+    && boardroomStage.maxTileRowDiff <= 1
+    && (boardroomStage.captionsGapPx === null || boardroomStage.captionsGapPx >= 6)
     && boardroomStage.roles.every((role) => role.name && role.status && role.accent)
     && new Set(boardroomStage.roles.map((role) => role.accent)).size === 5
     && boardroomStage.starters.length === 4
@@ -1567,7 +1680,11 @@ try {
     && boardroomStage.hasInterrupt === true
     && boardroomStage.liveChip === "Live"
     && boardroomStage.footers === 0
-    && boardroomStage.overflowX <= 0;
+    && boardroomStage.overflowX <= 0
+    && boardroomInfo.mentionCount >= 1
+    && boardroomInfo.bridgeInfo.logos >= 2
+    && boardroomInfo.bridgeInfo.logosBroken === 0
+    && boardroomInfo.bridgeInfo.nativeSelects === 0;
   const desktopSceneOk = report.desktop.home.sceneInsideCenter === true
     && report.desktop.home.sceneParentIsCenter === true
     && report.desktop.home.scenePosition === "absolute"
@@ -1837,7 +1954,11 @@ try {
     && mobileIntegrationsHub.brandLogosBroken === 0
     && mobileIntegrationsHub.toolSearch === true
     && mobileIntegrationsHub.clipped === 0
-    && mobileIntegrationsHub.overflowX <= 0;
+    && mobileIntegrationsHub.overflowX <= 0
+    && mobileBoardroom.tiles >= 5
+    && mobileBoardroom.providerPillsLogoOnly === true
+    && mobileBoardroom.providerLogosBroken === 0
+    && mobileBoardroom.overflowX <= 0;
 
   report.websocketsSeen = [...new Set(wsUrls)];
   report.ok = report.consoleErrors.length === 0

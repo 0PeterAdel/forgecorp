@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { AudioLines, House, LayoutDashboard, ListTodo, X } from "lucide-react";
 import {
   approveCard,
+  compileBoardroomSprint,
   compileMeeting,
   controlTask,
   createTask,
@@ -10,6 +11,8 @@ import {
   deleteThread,
   getApproval,
   getApprovals,
+  getBoardroomParticipants,
+  getBoardroomSettings,
   getFleet,
   getModels,
   getPlaybooks,
@@ -20,6 +23,7 @@ import {
   getThread,
   getVoiceStack,
   listThreads,
+  patchBoardroomSettings,
   patchThread,
   prunePlaybookRule,
   rejectCard,
@@ -30,6 +34,10 @@ import {
 import type {
   ApprovalCard,
   BackendSettings,
+  BoardroomCoordinatorInfo,
+  BoardroomDecision,
+  BoardroomParticipant,
+  BoardroomSettings,
   Channel,
   DrawerTab,
   FeedEntry,
@@ -62,6 +70,7 @@ import { LeftRail } from "./components/LeftRail";
 import { RightDrawer } from "./components/RightDrawer";
 import { CenterScene } from "./components/CenterScene";
 import { WallpaperProvider } from "./lib/wallpaper";
+import { BoardroomVoiceEngine } from "./components/boardroom/voiceEngine";
 
 interface Toast {
   id: string;
@@ -157,9 +166,17 @@ export default function App() {
   const [feed, setFeed] = useState<FeedEntry[]>([]);
   const [connected, setConnected] = useState({ events: false, boardroom: false });
   const [personas, setPersonas] = useState<PersonaInfo[]>([]);
+  const [boardroomParticipants, setBoardroomParticipants] = useState<BoardroomParticipant[]>([]);
+  const [boardroomCoordinator, setBoardroomCoordinator] = useState<BoardroomCoordinatorInfo | null>(null);
+  const [boardroomDecisions, setBoardroomDecisions] = useState<BoardroomDecision[]>([]);
+  const [boardroomSettings, setBoardroomSettings] = useState<BoardroomSettings | null>(null);
   const [boardroomMode, setBoardroomMode] = useState("floor-control");
   const [voiceStack, setVoiceStack] = useState<VoiceStackResponse | null>(null);
   const [speaking, setSpeaking] = useState<string | null>(null);
+  const [captionText, setCaptionText] = useState("");
+  const [ttsMuted, setTtsMuted] = useState(false);
+  const [sttLang, setSttLang] = useState("en-US");
+  const [compilingSprint, setCompilingSprint] = useState(false);
   const [sending, setSending] = useState(false);
   const [recording, setRecording] = useState(false);
   const [endingMeeting, setEndingMeeting] = useState(false);
@@ -193,6 +210,8 @@ export default function App() {
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const recordingRef = useRef(false);
   const sendingRef = useRef(false);
+  const ttsMutedRef = useRef(false);
+  const voiceEngineRef = useRef<BoardroomVoiceEngine | null>(null);
   const handleSendRef = useRef<(text: string, attachment?: { name: string; text: string }) => Promise<void>>(async () => undefined);
 
   const setView = (next: ViewKey) => {
@@ -873,7 +892,36 @@ export default function App() {
       audioElRef.current.pause();
       audioElRef.current = null;
     }
+    voiceEngineRef.current?.interrupt();
     setSpeaking(null);
+    setCaptionText("");
+  }
+
+  async function refreshBoardroomParticipants() {
+    try {
+      const data = await getBoardroomParticipants();
+      setBoardroomParticipants((prev) => (sameSnapshot(prev, data.participants) ? prev : data.participants));
+      setBoardroomCoordinator((prev) => (sameSnapshot(prev, data.coordinator) ? prev : data.coordinator));
+      if (data.decisions?.length) {
+        setBoardroomDecisions((prev) => (sameSnapshot(prev, data.decisions) ? prev : data.decisions));
+      }
+    } catch {
+      /* keep last snapshot */
+    }
+  }
+
+  async function loadBoardroomSettings() {
+    try {
+      const data = await getBoardroomSettings();
+      setBoardroomSettings(data.settings);
+      if (data.settings.stt_language) setSttLang(data.settings.stt_language);
+      const muted = data.settings.tts_enabled === false;
+      setTtsMuted(muted);
+      ttsMutedRef.current = muted;
+      voiceEngineRef.current?.setMuted(muted);
+    } catch {
+      /* defaults remain */
+    }
   }
 
   /* ------------------------------------------------------- WS: boardroom */
@@ -908,6 +956,12 @@ export default function App() {
       }
       if (data.type === "boardroom.hello") {
         setPersonas((data.personas as PersonaInfo[]) ?? []);
+        if (Array.isArray(data.participants)) {
+          setBoardroomParticipants(data.participants as BoardroomParticipant[]);
+        }
+        if (Array.isArray(data.decisions)) {
+          setBoardroomDecisions(data.decisions as BoardroomDecision[]);
+        }
         setBoardroomMode(String(data.mode ?? "floor-control"));
         setConnected((prev) => ({ ...prev, boardroom: true }));
       } else if (data.type === "boardroom.event") {
@@ -916,13 +970,46 @@ export default function App() {
         if (kind === "ingress.transcript") {
           return;
         }
+        if (kind === "participant.state") {
+          const persona = String(info.persona ?? "");
+          const nextState = String(info.status ?? "idle");
+          if (persona) {
+            setBoardroomParticipants((prev) =>
+              prev.map((item) =>
+                item.name === persona ? { ...item, status: nextState, muted: Boolean(info.muted ?? item.muted) } : item,
+              ),
+            );
+          }
+          return;
+        }
+        if (kind === "boardroom.decision") {
+          const dec = info.decision as BoardroomDecision | undefined;
+          if (dec?.id) {
+            setBoardroomDecisions((prev) =>
+              prev.some((item) => item.id === dec.id || item.title.toLowerCase() === dec.title.toLowerCase())
+                ? prev
+                : [...prev, dec],
+            );
+          }
+          return;
+        }
         if (kind === "coordinator.replies") {
           const names = (info.personas as string[] | undefined) ?? [];
+          const routedVia = String(info.routed_via ?? "coordinator");
           if (names.length) {
+            setBoardroomParticipants((prev) =>
+              prev.map((item) =>
+                names.includes(item.name) ? { ...item, routed_via: routedVia } : item,
+              ),
+            );
             updateActiveMessages((list) =>
               list.map((item) =>
                 item.pending
-                  ? { ...item, events: [...(item.events ?? []), `coordinator → ${names.join(", ")}`] }
+                  ? {
+                      ...item,
+                      routed_via: routedVia,
+                      events: [...(item.events ?? []), `${routedVia} → ${names.join(", ")}`],
+                    }
                   : item,
               ),
             );
@@ -932,7 +1019,27 @@ export default function App() {
         if (kind === "tts.start") {
           const persona = String(info.persona ?? "cto");
           const text = String(info.text ?? "").trim();
+          const routedVia = String(info.routed_via ?? "");
+          const provSlug = String(info.provider_slug ?? "");
+          const modelId = String(info.model_id ?? "");
+          const latencyMs = Number(info.latency_ms ?? 0);
           if (!text) return;
+          if (provSlug || modelId || latencyMs > 0) {
+            setBoardroomParticipants((prev) =>
+              prev.map((item) =>
+                item.name === persona
+                  ? {
+                      ...item,
+                      status: info.muted ? "muted" : "speaking",
+                      provider_slug: provSlug || item.provider_slug,
+                      model_id: modelId || item.model_id,
+                      latency_ms: latencyMs > 0 ? latencyMs : item.latency_ms,
+                      routed_via: routedVia || item.routed_via,
+                    }
+                  : item,
+              ),
+            );
+          }
           updateActiveMessages((list) => {
             const index = [...list].reverse().findIndex((item) => item.pending);
             if (index !== -1) {
@@ -945,7 +1052,11 @@ export default function App() {
                       persona,
                       text,
                       ts: nowStamp(),
-                      source: "router",
+                      source: routedVia === "direct_mention" ? "direct_mention" : "router",
+                      routed_via: routedVia || undefined,
+                      provider_slug: provSlug || undefined,
+                      model: modelId || undefined,
+                      latency_ms: latencyMs > 0 ? latencyMs : undefined,
                       events: [...(item.events ?? []), `tts.start · ${persona}`],
                     }
                   : item,
@@ -959,7 +1070,11 @@ export default function App() {
                 persona,
                 text,
                 ts: nowStamp(),
-                source: "router",
+                source: routedVia === "direct_mention" ? "direct_mention" : "router",
+                routed_via: routedVia || undefined,
+                provider_slug: provSlug || undefined,
+                model: modelId || undefined,
+                latency_ms: latencyMs > 0 ? latencyMs : undefined,
                 events: [`tts.start · ${persona}`],
               },
             ];
@@ -967,10 +1082,19 @@ export default function App() {
           sendingRef.current = false;
           setSending(false);
           setSpeaking(persona);
+          setCaptionText(text.slice(0, 180));
+          if (!ttsMutedRef.current && !info.muted) {
+            voiceEngineRef.current?.speak(persona, text);
+          }
           return;
         }
         if (kind === "tts.end") {
           setSpeaking(null);
+          return;
+        }
+        if (kind === "room.reset") {
+          setBoardroomDecisions([]);
+          setCaptionText("");
           return;
         }
         if (kind === "tts.error") {
@@ -1051,14 +1175,38 @@ export default function App() {
 
   /* ------------------------------------------------------- voice recording */
   async function toggleRecording() {
-    if (recordingRef.current && recorderRef.current) {
-      try {
-        recorderRef.current.stop();
-      } catch {
-        /* ignore */
+    if (recordingRef.current) {
+      if (recorderRef.current) {
+        try {
+          recorderRef.current.stop();
+        } catch {
+          /* ignore */
+        }
+      } else {
+        voiceEngineRef.current?.stopListening();
       }
       return;
     }
+    // Instant barge-in before opening the mic.
+    stopAudioPlayback();
+    const ws = boardroomWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "barge_in" }));
+
+    // Prefer instant Web Speech API STT when available in the Boardroom.
+    const engine = voiceEngineRef.current;
+    if (viewRef.current === "boardroom" && engine?.supportsSpeechRecognition()) {
+      const started = engine.startListening(
+        sttLang,
+        (interim) => setCaptionText(interim),
+        (finalText) => {
+          setCaptionText(finalText);
+          void handleSendRef.current(finalText);
+        },
+        (msg) => toast(msg, "warn"),
+      );
+      if (started) return;
+    }
+
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       toast("This browser does not support microphone recording. Type your message instead.", "warn");
       return;
@@ -1122,10 +1270,71 @@ export default function App() {
   }
 
   /* ---------------------------------------------------------- boardroom UI */
+  function toggleTts() {
+    const next = !ttsMutedRef.current;
+    ttsMutedRef.current = next;
+    setTtsMuted(next);
+    voiceEngineRef.current?.setMuted(next);
+    void patchBoardroomSettings({ tts_enabled: !next }).then((r) => setBoardroomSettings(r.settings)).catch(() => undefined);
+  }
+
+  function toggleSttLang() {
+    const next = sttLang.startsWith("ar") ? "en-US" : "ar-EG";
+    setSttLang(next);
+    void patchBoardroomSettings({ stt_language: next }).then((r) => setBoardroomSettings(r.settings)).catch(() => undefined);
+    toast(next.startsWith("ar") ? "Voice recognition set to Arabic (ar-EG)." : "Voice recognition set to English (en-US).", "info");
+  }
+
+  async function handleUpdateCoordinator(provider: string) {
+    try {
+      const res = await patchBoardroomSettings({ floor_coordinator_provider: provider });
+      setBoardroomSettings(res.settings);
+      toast(provider ? `Floor coordinator pinned to ${provider}.` : "Floor coordinator set to Auto Fast-Lane.", "ok");
+    } catch (err) {
+      toast(`Coordinator update failed: ${err instanceof Error ? err.message : String(err)}`, "warn");
+    }
+  }
+
+  async function handleCompileSprintFromBoardroom() {
+    if (compilingSprint) return;
+    setCompilingSprint(true);
+    try {
+      const res = await compileBoardroomSprint({
+        messages: messagesRef.current,
+        decisions: boardroomDecisions,
+      });
+      if (res.decisions?.length) setBoardroomDecisions(res.decisions);
+      updateActiveMessages((list) => [
+        ...list.filter((item) => !item.pending),
+        {
+          id: uid("card"),
+          role: "assistant",
+          persona: "cto",
+          text: "",
+          ts: nowStamp(),
+          card: res.card,
+        },
+      ]);
+      toast(
+        res.auto_launched
+          ? `Sprint ${res.card.card_id} auto-launched (${res.tasks.length} tasks).`
+          : `Sprint ${res.card.card_id} compiled (${res.card.plan?.tasks?.length ?? 0} tasks).`,
+        "ok",
+      );
+      void refreshBoard();
+      void refreshTelemetry();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "warn");
+    } finally {
+      setCompilingSprint(false);
+    }
+  }
+
   function interrupt() {
     stopAudioPlayback();
     const ws = boardroomWsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "barge_in" }));
+    voiceEngineRef.current?.stopListening();
     if (recordingRef.current && recorderRef.current) {
       try {
         recorderRef.current.stop();
@@ -1151,9 +1360,8 @@ export default function App() {
   }
 
   function mentionRole(name: string) {
-    const persona = personas.find((item) => item.name === name);
     setTargetRole(name);
-    setPrefill({ text: `${persona?.display_name ?? `@${name}`} `, seq: Date.now(), append: true });
+    setPrefill({ text: `@${name} `, seq: Date.now(), append: true });
   }
 
   /* ----------------------------------------------------------- quick action */
@@ -1199,6 +1407,17 @@ export default function App() {
   /* --------------------------------------------------------------- effects */
   useEffect(() => {
     closingRef.current = false;
+    const engine = new BoardroomVoiceEngine({
+      onSpeakState: (persona, caption) => {
+        setSpeaking(persona);
+        if (caption) setCaptionText(caption);
+      },
+      onListeningChange: (isListening) => {
+        recordingRef.current = isListening;
+        setRecording(isListening);
+      },
+    });
+    voiceEngineRef.current = engine;
     try {
       const saved = localStorage.getItem(SAVED_CHANNEL_KEY);
       if (saved) {
@@ -1221,6 +1440,8 @@ export default function App() {
         refreshTelemetry(),
         refreshFleet(false),
         refreshPlaybooks(),
+        refreshBoardroomParticipants(),
+        loadBoardroomSettings(),
         getVoiceStack().then((data) => {
           setVoiceStack(data);
           if (data.personas?.length) setPersonas((prev) => (prev.length ? prev : data.personas));
@@ -1256,6 +1477,7 @@ export default function App() {
       eventsWsRef.current?.close();
       boardroomWsRef.current?.close();
       mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+      voiceEngineRef.current?.destroy();
       stopAudioPlayback();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1286,6 +1508,7 @@ export default function App() {
       targetRole={targetRole}
       onTargetRoleChange={setTargetRole}
       roles={roles}
+      participants={boardroomParticipants}
       detail={detail}
       onDetailChange={setDetail}
       models={models}
@@ -1368,19 +1591,31 @@ export default function App() {
                 {view === "boardroom" && (
                   <BoardroomStage
                     personas={personas}
+                    participants={boardroomParticipants}
+                    coordinator={boardroomCoordinator}
+                    decisions={boardroomDecisions}
+                    boardroomSettings={boardroomSettings}
                     messages={messages}
                     speaking={speaking}
+                    captionText={captionText}
                     busy={sending}
                     activeRole={targetRole}
                     mode={voiceStack?.stack?.mode ?? boardroomMode}
                     ttsEngine={voiceStack?.tts_engine ?? "tts"}
+                    ttsMuted={ttsMuted}
+                    sttLang={sttLang}
                     recording={recording}
                     connected={connected.boardroom}
                     ending={endingMeeting}
+                    compilingSprint={compilingSprint}
                     note={meetingNote}
                     onToggleRecord={() => void toggleRecording()}
+                    onToggleSttLang={toggleSttLang}
+                    onToggleTts={toggleTts}
                     onInterrupt={interrupt}
                     onEndMeeting={endMeeting}
+                    onCompileSprint={() => void handleCompileSprintFromBoardroom()}
+                    onUpdateCoordinator={(prov) => void handleUpdateCoordinator(prov)}
                     onReset={() => void newThread("boardroom", "boardroom")}
                     onMentionRole={mentionRole}
                     onStarter={(prompt) => void handleSend(prompt)}

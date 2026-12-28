@@ -13,6 +13,7 @@ Design invariants:
 
 from __future__ import annotations
 
+import asyncio
 import os
 import random
 import time
@@ -47,6 +48,47 @@ LEGACY_MODEL_ALIASES: dict[str, str] = {
     "standard-coder": "auto:coding-fast",
     "standard-reasoner": "auto:coding-fast",
 }
+
+# Fast low-latency lane for the Boardroom floor coordinator.
+FAST_COORDINATOR_PROVIDERS: tuple[str, ...] = (
+    "groq",
+    "cerebras",
+    "google-ai-studio",
+    "fireworks",
+    "together",
+    "openrouter",
+    "mistral",
+    "openai",
+    "anthropic",
+    "deepseek",
+    "freellmapi",
+)
+FAST_COORDINATOR_MODELS: dict[str, str] = {
+    "groq": "llama-3.3-70b-versatile",
+    "cerebras": "llama3.1-8b",
+    "google-ai-studio": "gemini-2.0-flash",
+    "fireworks": "accounts/fireworks/models/llama-v3p3-70b-instruct",
+    "together": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+    "openrouter": "meta-llama/llama-3.3-70b-instruct:free",
+    "mistral": "mistral-small-latest",
+    "openai": "gpt-4o-mini",
+    "anthropic": "claude-3-5-haiku-latest",
+    "deepseek": "deepseek-chat",
+    "freellmapi": "auto:coding-tested",
+}
+JSON_OBJECT_PROVIDERS: frozenset[str] = frozenset({
+    "groq",
+    "cerebras",
+    "google-ai-studio",
+    "fireworks",
+    "together",
+    "openrouter",
+    "mistral",
+    "openai",
+    "deepseek",
+    "xai",
+    "freellmapi",
+})
 
 
 def header_value(headers: dict[str, str] | None, name: str) -> str | None:
@@ -648,6 +690,257 @@ class CapabilityRouter:
         self._now = now_fn
         self._sticky: dict[str, str] = {}
         self._consecutive_errors: dict[str, int] = {}
+        self._role_runtime: dict[str, dict[str, Any]] = {}
+
+    def _normalize_provider_slug(self, raw_slug: str) -> str:
+        slug = str(raw_slug or "").strip().lower()
+        if slug.startswith("custom:"):
+            slug = slug.split(":", 1)[1]
+        mapped = provider_catalog.LEGACY_PROVIDER_ALIASES.get(slug, slug)
+        if provider_catalog.catalog_entry(mapped) is not None:
+            return mapped
+        return "freellmapi"
+
+    def _record_role_runtime(self, role_name: str, entry: LadderEntry, latency_ms: int) -> None:
+        slug = self._normalize_provider_slug(entry.provider)
+        info = provider_catalog.catalog_entry(slug)
+        self._role_runtime[role_name] = {
+            "provider_slug": slug,
+            "provider_name": (info or {}).get("name") or slug,
+            "model_id": entry.model,
+            "latency_ms": max(0, int(latency_ms)),
+            "updated_at": iso(self._now()),
+        }
+
+    def resolve_role_runtime(self, role_name: str) -> dict[str, Any]:
+        """Return live provider/model/latency metadata for a role with a valid local logo slug."""
+        cached = self._role_runtime.get(role_name)
+        if cached:
+            return dict(cached)
+        # Check enabled DB provider channels first if a role has no recorded completion yet.
+        channels = self.db.list_provider_channels() if self.db is not None else []
+        now_iso = iso(self._now())
+        for channel in channels:
+            if not channel.get("enabled"):
+                continue
+            provider_type = str(channel.get("provider_type") or "")
+            if provider_catalog.provider_category(provider_type) == "search":
+                continue
+            keys = self.db.list_provider_keys(int(channel["id"]))
+            active_key = next(
+                (
+                    k for k in keys
+                    if k.get("enabled") and not (k.get("cooldown_until") and str(k["cooldown_until"]) > now_iso)
+                ),
+                None,
+            )
+            slug = self._normalize_provider_slug(provider_type)
+            entry_info = provider_catalog.catalog_entry(slug)
+            if active_key is not None or (entry_info and entry_info.get("auth_mode") == "no_key"):
+                latency = int(active_key.get("last_latency_ms") or 0) if active_key else 0
+                custom_models = (active_key or {}).get("custom_models") or []
+                model_id = (
+                    str(custom_models[0])
+                    if isinstance(custom_models, list) and custom_models
+                    else FAST_COORDINATOR_MODELS.get(slug, "auto")
+                )
+                return {
+                    "provider_slug": slug,
+                    "provider_name": (entry_info or {}).get("name") or slug,
+                    "model_id": model_id,
+                    "latency_ms": latency,
+                    "updated_at": None,
+                }
+        # Fallback to role's primary ladder entry.
+        role_cfg = self.registry.roles.get(role_name)
+        if role_cfg and role_cfg.ladder:
+            primary = role_cfg.ladder[0]
+            slug = self._normalize_provider_slug(primary.provider)
+            entry_info = provider_catalog.catalog_entry(slug)
+            return {
+                "provider_slug": slug,
+                "provider_name": (entry_info or {}).get("name") or slug,
+                "model_id": primary.model,
+                "latency_ms": 0,
+                "updated_at": None,
+            }
+        entry_info = provider_catalog.catalog_entry("freellmapi")
+        return {
+            "provider_slug": "freellmapi",
+            "provider_name": (entry_info or {}).get("name") or "ORX Gateway",
+            "model_id": "auto:coding-tested",
+            "latency_ms": 0,
+            "updated_at": None,
+        }
+
+    def select_fast_coordinator_candidates(
+        self,
+        *,
+        override_provider: str | None = None,
+        override_model: str | None = None,
+        max_latency_ms: int = 2000,
+    ) -> list[LadderEntry]:
+        """Rank fast low-latency candidates for the Boardroom floor coordinator."""
+        ordered: list[LadderEntry] = []
+        seen: set[str] = set()
+
+        def _push(entry: LadderEntry) -> None:
+            if entry.channel_key not in seen:
+                seen.add(entry.channel_key)
+                ordered.append(entry)
+
+        # 1. Explicit override from Boardroom settings.
+        if override_provider or override_model:
+            prov = self._normalize_provider_slug(override_provider or "groq") if override_provider else ""
+            if not prov and override_model and "/" in override_model:
+                prov = self._normalize_provider_slug(override_model.split("/", 1)[0])
+            if not prov:
+                prov = "freellmapi"
+            model_id = (override_model or FAST_COORDINATOR_MODELS.get(prov) or "auto").strip()
+            _push(LadderEntry(tier="fast", harness="floor_coordinator", model=model_id, provider=prov))
+
+        # 2. Enabled healthy provider channels ranked by latency (< max_latency_ms) then FAST_COORDINATOR_PROVIDERS.
+        ranked: list[tuple[tuple[int, int, int], LadderEntry]] = []
+        channels = self.db.list_provider_channels() if self.db is not None else []
+        now_iso = iso(self._now())
+        for channel in channels:
+            if not channel.get("enabled"):
+                continue
+            raw_type = str(channel.get("provider_type") or "").strip().lower()
+            if not raw_type or provider_catalog.provider_category(raw_type) == "search":
+                continue
+            slug = self._normalize_provider_slug(raw_type)
+            entry_info = provider_catalog.catalog_entry(slug)
+            keys = self.db.list_provider_keys(int(channel["id"]))
+            active_keys = [
+                k for k in keys
+                if k.get("enabled") and not (k.get("cooldown_until") and str(k["cooldown_until"]) > now_iso)
+            ]
+            is_no_key = bool(entry_info and entry_info.get("auth_mode") == "no_key")
+            if not active_keys and not is_no_key:
+                continue
+            latencies = [int(k["last_latency_ms"]) for k in active_keys if k.get("last_latency_ms") is not None and int(k["last_latency_ms"]) > 0]
+            best_latency = min(latencies) if latencies else 0
+            is_fast_measured = 0 if (0 < best_latency < max_latency_ms) else 1
+            try:
+                prov_rank = FAST_COORDINATOR_PROVIDERS.index(slug)
+            except ValueError:
+                prov_rank = len(FAST_COORDINATOR_PROVIDERS)
+            sort_latency = best_latency if best_latency > 0 else 999999
+            model_id = FAST_COORDINATOR_MODELS.get(slug)
+            if not model_id:
+                first_custom = next((k.get("custom_models") for k in active_keys if k.get("custom_models")), None)
+                model_id = str(first_custom[0]) if isinstance(first_custom, list) and first_custom else "auto"
+            entry = LadderEntry(
+                tier="fast",
+                harness="floor_coordinator",
+                model=model_id,
+                provider=slug,
+            )
+            ranked.append(((is_fast_measured, prov_rank, sort_latency), entry))
+
+        ranked.sort(key=lambda item: item[0])
+        for _, entry in ranked:
+            _push(entry)
+
+        # 3. Append deduplicated CTO ladder candidates so tests/mocks always have candidates.
+        if "cto" in self.registry.roles:
+            for entry in self.candidates("cto"):
+                _push(entry)
+        return ordered
+
+    async def complete_floor_coordinator(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        override_provider: str | None = None,
+        override_model: str | None = None,
+        attempt_timeout: float = 8.0,
+        total_timeout: float = 10.0,
+        temperature: float = 0.2,
+        max_tokens: int = 700,
+    ) -> RouterResult:
+        """Fast-lane JSON-strict completion with immediate failover and strict deadlines."""
+        candidates = self.select_fast_coordinator_candidates(
+            override_provider=override_provider,
+            override_model=override_model,
+        )
+        if not candidates:
+            raise AllChannelsExhausted("floor_coordinator", [], self.cooldowns("cto", self._now()) if "cto" in self.registry.roles else {})
+
+        deadline = time.monotonic() + max(0.5, float(total_timeout))
+        attempts: list[Attempt] = []
+        prepared_messages = [dict(m) for m in messages]
+
+        for entry in candidates:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.05:
+                break
+            current = self._now()
+            if self.db.is_cooled_down(entry.channel_key, current):
+                continue
+            request: dict[str, Any] = {
+                "messages": prepared_messages,
+                "role": "floor_coordinator",
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
+            if entry.provider in JSON_OBJECT_PROVIDERS:
+                request["response_format"] = {"type": "json_object"}
+            started = time.monotonic()
+            try:
+                response = await asyncio.wait_for(
+                    self._send(entry, request),
+                    timeout=min(max(0.2, float(attempt_timeout)), remaining),
+                )
+            except asyncio.TimeoutError:
+                attempts.append(Attempt(entry.channel_key, entry.tier, entry.harness, entry.model, 504, error="timeout"))
+                continue
+            except Exception as exc:  # noqa: BLE001 - immediate failover in fast-lane
+                attempts.append(Attempt(entry.channel_key, entry.tier, entry.harness, entry.model, 599, error=str(exc)[:180]))
+                continue
+
+            latency_ms = max(0, int((time.monotonic() - started) * 1000))
+            if 200 <= response.status_code < 400:
+                content = extract_content(response.body)
+                if content.strip():
+                    self._record_role_runtime("floor_coordinator", entry, latency_ms)
+                    attempts.append(Attempt(entry.channel_key, entry.tier, entry.harness, entry.model, response.status_code))
+                    self.db.audit(
+                        "router.success",
+                        actor="floor_coordinator",
+                        target=entry.channel_key,
+                        detail={"tier": "fast", "attempts": len(attempts), "latency_ms": latency_ms},
+                    )
+                    return RouterResult(
+                        role="floor_coordinator",
+                        entry=entry,
+                        response=response,
+                        content=content,
+                        attempts=attempts,
+                        switched=len(attempts) > 1,
+                    )
+                attempts.append(Attempt(entry.channel_key, entry.tier, entry.harness, entry.model, response.status_code, error="empty_content"))
+                continue
+
+            attempts.append(Attempt(
+                entry.channel_key, entry.tier, entry.harness, entry.model,
+                response.status_code, error=_error_text(response.body)[:180],
+            ))
+            if is_quota_response(response):
+                retry_after = parse_retry_after(header_value(response.headers, "retry-after"), current)
+                seconds = retry_after if retry_after is not None else self.default_cooldown_seconds
+                self.db.set_cooldown(
+                    entry.channel_key,
+                    cooldown_until=current + timedelta(seconds=seconds),
+                    retry_after_seconds=retry_after,
+                    channel=f"{entry.provider}:{entry.harness}",
+                    provider=entry.provider,
+                    model=entry.model,
+                    reason=f"http_{response.status_code}",
+                )
+
+        raise AllChannelsExhausted("floor_coordinator", attempts, self.cooldowns("cto", self._now()) if "cto" in self.registry.roles else {})
 
     # ----------------------------------------------------------- selection
     def role(self, role_name: str) -> RoleConfig:
@@ -751,13 +1044,16 @@ class CapabilityRouter:
         for key in ("temperature", "max_tokens", "response_format"):
             if extra.get(key) is not None:
                 request[key] = extra[key]
+        started = time.monotonic()
         try:
             response = await self._send(entry, request)
         except Exception as exc:  # noqa: BLE001 - network failure behaves like 599
             response = TransportResponse(status_code=599, body={"error": {"message": str(exc)}})
+        latency_ms = max(0, int((time.monotonic() - started) * 1000))
         attempts[0].status_code = response.status_code
         if 200 <= response.status_code < 400:
             self._sticky[role_name] = entry.channel_key
+            self._record_role_runtime(role_name, entry, latency_ms)
             self.db.audit(
                 "router.success",
                 actor=role_name,
@@ -829,14 +1125,17 @@ class CapabilityRouter:
             if self.db.is_cooled_down(entry.channel_key, current):
                 index += 1
                 continue
+            started = time.monotonic()
             try:
                 response = await self._send(entry, request)
             except Exception as exc:  # network/timeout behave like a transient 5xx
                 response = TransportResponse(status_code=599, body={"error": {"message": str(exc)}})
+            latency_ms = max(0, int((time.monotonic() - started) * 1000))
 
             if 200 <= response.status_code < 400:
                 self._sticky[role_name] = entry.channel_key
                 self._consecutive_errors[entry.channel_key] = 0
+                self._record_role_runtime(role_name, entry, latency_ms)
                 attempts.append(Attempt(entry.channel_key, entry.tier, entry.harness, entry.model, response.status_code))
                 self.db.audit(
                     "router.success",

@@ -107,6 +107,9 @@ export interface ThreadMessage {
   error?: string | null;
   attachment?: string;
   events?: string[];
+  routed_via?: string;
+  provider_slug?: string;
+  decisions?: BoardroomDecision[];
 }
 
 export interface ThreadSummary {
@@ -766,4 +769,82 @@ export interface GatewayInfo {
     last_model?: string | null;
   }>;
   timestamp: string;
+}
+
+export interface BoardroomDecision {
+  id: string;
+  title: string;
+  owner: string;
+  rationale: string;
+  status: string;
+  language?: string;
+  ts?: string;
+}
+
+export interface BoardroomParticipant {
+  id: string;
+  name: string;
+  display_name: string;
+  handle: string;
+  role: string;
+  is_human: boolean;
+  status: "idle" | "thinking" | "speaking" | "muted" | string;
+  provider_slug: string;
+  provider_name: string;
+  model_id: string;
+  latency_ms: number;
+  routed_via?: string;
+  muted?: boolean;
+}
+
+export interface BoardroomCoordinatorInfo {
+  provider_slug: string;
+  provider_name: string;
+  model_id: string;
+  latency_ms: number;
+  routed_via?: string;
+  dispatch_ms?: number;
+  timeout_seconds?: number;
+}
+
+export interface BoardroomParticipantsResponse {
+  participants: BoardroomParticipant[];
+  coordinator: BoardroomCoordinatorInfo;
+  decisions: BoardroomDecision[];
+  updated_at: string;
+}
+
+export interface BoardroomSettings {
+  floor_coordinator_provider: string;
+  floor_coordinator_model: string;
+  floor_timeout_seconds: number;
+  stt_language: string;
+  tts_enabled: boolean;
+  captions_enabled: boolean;
+}
+
+export interface ExternalBridgeState {
+  provider: "google-meet" | "zoom" | null;
+  url: string;
+  status: "linked" | "companion_active" | "disconnected" | string;
+  title: string;
+  updated_at: string | null;
+}
+
+export interface ExternalBridgeResponse {
+  bridge: ExternalBridgeState;
+  pre_meeting_agenda: string;
+  post_meeting_minutes: string;
+}
+
+export interface AudioSetupPlatform {
+  label: string;
+  summary: string;
+  commands: string[];
+  teardown: string;
+}
+
+export interface AudioSetupResponse {
+  detected_os: "linux" | "macos" | "windows" | string;
+  platforms: Record<string, AudioSetupPlatform>;
 }

@@ -13,9 +13,10 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import type { Channel, Mode, ModelsResponse, RoleInfo } from "../types";
+import type { BoardroomParticipant, Channel, Mode, ModelsResponse, RoleInfo } from "../types";
 import { ModelSelector } from "./ModelSelector";
 import { GlassSelect } from "./GlassSelect";
+import { BrandLogo } from "./providers/BrandLogo";
 
 interface Props {
   workspaceLabel: string;
@@ -25,6 +26,7 @@ interface Props {
   targetRole: string;
   onTargetRoleChange: (role: string) => void;
   roles: RoleInfo[];
+  participants?: BoardroomParticipant[];
   detail: "concise" | "detailed";
   onDetailChange: (detail: "concise" | "detailed") => void;
   models: ModelsResponse | null;
@@ -48,6 +50,7 @@ export function Composer({
   targetRole,
   onTargetRoleChange,
   roles,
+  participants = [],
   detail,
   onDetailChange,
   models,
@@ -67,11 +70,63 @@ export function Composer({
   const [attachError, setAttachError] = useState<string | null>(null);
   const [tuningOpen, setTuningOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
   const localRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const tuningRef = useRef<HTMLDivElement | null>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = inputRef ?? localRef;
+
+  const mentionCandidates = [
+    ...roles.map((role) => {
+      const part = participants.find((p) => p.name === role.name);
+      return {
+        handle: `@${role.name}`,
+        label: role.display_name,
+        hint: part?.provider_name || role.preferred_tier || "agent",
+        providerSlug: part?.provider_slug || "freellmapi",
+      };
+    }),
+    {
+      handle: "@all",
+      label: "All Team",
+      hint: "Broadcast to every role",
+      providerSlug: "freellmapi",
+    },
+  ].filter((item) => {
+    if (mentionQuery === null) return false;
+    const q = mentionQuery.toLowerCase();
+    return !q || item.handle.toLowerCase().includes(q) || item.label.toLowerCase().includes(q);
+  });
+
+  const updateMentionFromCursor = (text: string, cursorPos: number | null) => {
+    const pos = cursorPos ?? text.length;
+    const before = text.slice(0, pos);
+    const match = before.match(/(?:^|\s)@([\w\u0600-\u06FF_]*)$/);
+    if (match) {
+      setMentionQuery(match[1]);
+      setMentionIndex(0);
+    } else {
+      setMentionQuery(null);
+    }
+  };
+
+  const insertMention = (handle: string) => {
+    const el = textareaRef.current;
+    const pos = el?.selectionStart ?? value.length;
+    const before = value.slice(0, pos);
+    const after = value.slice(pos);
+    const replaced = before.replace(/@([\w\u0600-\u06FF_]*)$/, `${handle} `);
+    setValue(`${replaced}${after}`);
+    setMentionQuery(null);
+    if (el) {
+      window.setTimeout(() => {
+        el.focus();
+        el.setSelectionRange(replaced.length, replaced.length);
+      }, 10);
+    }
+  };
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -217,22 +272,83 @@ export function Composer({
         />
       </div>
 
-      <textarea
-        ref={textareaRef}
-        className="composer-input"
-        rows={1}
-        dir="auto"
-        value={value}
-        onChange={(event) => setValue(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-            event.preventDefault();
-            submit();
-          }
-        }}
-        placeholder="Message ORX, assign a sprint, or @mention a role..."
-        aria-label="Message ORX"
-      />
+      <div className="composer-input-wrap">
+        <AnimatePresence>
+          {mentionQuery !== null && mentionCandidates.length > 0 && (
+            <motion.div
+              className="popover mention-pop glass-strong"
+              role="listbox"
+              aria-label="Mention agent"
+              data-testid="mention-popover"
+              initial={{ opacity: 0, y: 6, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 4, scale: 0.98, transition: { duration: 0.1 } }}
+              transition={{ duration: 0.14 }}
+            >
+              {mentionCandidates.map((item, idx) => (
+                <button
+                  key={item.handle}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === mentionIndex}
+                  className={`mention-row ${idx === mentionIndex ? "active" : ""}`}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    insertMention(item.handle);
+                  }}
+                >
+                  <span className="mention-logo-wrap">
+                    <BrandLogo kind="provider" slug={item.providerSlug} name={item.hint} size={15} decorative />
+                  </span>
+                  <span className="mention-handle mono">{item.handle}</span>
+                  <span className="mention-label">{item.label}</span>
+                </button>
+              ))}
+            </motion.div>
+          )}
+        </AnimatePresence>
+        <textarea
+          ref={textareaRef}
+          className="composer-input"
+          rows={1}
+          dir="auto"
+          value={value}
+          onChange={(event) => {
+            setValue(event.target.value);
+            updateMentionFromCursor(event.target.value, event.target.selectionStart);
+          }}
+          onKeyDown={(event) => {
+            if (mentionQuery !== null && mentionCandidates.length > 0) {
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                setMentionIndex((idx) => (idx + 1) % mentionCandidates.length);
+                return;
+              }
+              if (event.key === "ArrowUp") {
+                event.preventDefault();
+                setMentionIndex((idx) => (idx - 1 + mentionCandidates.length) % mentionCandidates.length);
+                return;
+              }
+              if (event.key === "Enter" || event.key === "Tab") {
+                event.preventDefault();
+                insertMention(mentionCandidates[mentionIndex].handle);
+                return;
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setMentionQuery(null);
+                return;
+              }
+            }
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              submit();
+            }
+          }}
+          placeholder="Message ORX, assign a sprint, or @mention a role..."
+          aria-label="Message ORX"
+        />
+      </div>
 
       <div className="composer-tools">
         <input
